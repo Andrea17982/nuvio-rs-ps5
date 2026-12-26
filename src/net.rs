@@ -276,7 +276,7 @@ pub fn request(req: &HttpRequest<'_>) -> Option<HttpResponse> {
 /// The ELF loader that comes with the jailbreak.
 const ELF_LOADER_PORT: u16 = 9021;
 /// The app's own folder, as the app sees it and as it is on the disk.
-const HELPER_DIRS: [&str; 2] = ["/app0/assets/", "/data/homebrew/PPSA99997/assets/"];
+const HELPER_DIRS: [&str; 2] = ["/app0/assets/", "/data/homebrew/PPSA98787/assets/"];
 
 pub fn is_up(port: u16) -> bool {
     version(port).is_some()

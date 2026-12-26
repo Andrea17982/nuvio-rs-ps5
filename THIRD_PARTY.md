@@ -13,7 +13,7 @@ Nuvio RS as a whole is GPL-3.0-or-later. These parts come from others.
 | [libwebp](https://chromium.googlesource.com/webm/libwebp), © Google | `pkg/third_party/libwebp` | BSD-3-Clause |
 | [stb_image, stb_truetype](https://github.com/nothings/stb) by Sean Barrett | `pkg/third_party` | MIT or public domain |
 | [Inter](https://github.com/rsms/inter), © The Inter Project Authors | `pkg/assets/inter_*` | SIL OFL 1.1, `pkg/assets/OFL.txt` |
-| Mozilla's list of certificate authorities, from curl.se | `pkg/PPSA99997/assets/cacert.pem`, also built into the two helpers | MPL-2.0 |
+| Mozilla's list of certificate authorities, from curl.se | `pkg/PPSA98787/assets/cacert.pem`, also built into the two helpers | MPL-2.0 |
 
 ## Downloaded while building, and part of the finished app
 

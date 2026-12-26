@@ -2887,8 +2887,8 @@ impl AppState {
                 row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
             ],
             _ => alloc::vec![
-                row(Id::Info, Info, "Version", "Native PS5 client", String::from("v0.14.4")),
-                row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA99997")),
+                row(Id::Info, Info, "Version", "Native PS5 client", String::from("v0.14.5")),
+                row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA98787")),
                 row(Id::Info, Info, "Renderer", "Inter font and GPU video output", String::from("1080p UI, 4K HDR player")),
             ],
         }

@@ -11,7 +11,7 @@ fi
 NATIVE=/work/pkg/evo-ref/native-app
 EVOREF=/work/pkg/evo-ref
 BUILD=/tmp/ppsa-build
-APPDIR=/work/pkg/PPSA99997
+APPDIR=/work/pkg/PPSA98787
 PS5_SYSROOT=/opt/ps5sdk/target
 STUBDIR="${PS5_SYSROOT}/lib"
 MODULE_SDK=0x02000009

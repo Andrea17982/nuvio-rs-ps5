@@ -7,10 +7,10 @@ python build.py images     # the build tools, once
 python build.py helpers    # the two helper programs
 python build.py app        # the app itself
 python build.py test       # tests on the PC, pictures of every screen in previews/
-python tools/make_release.py 0.14.4
+python tools/make_release.py 0.14.5
 ```
 
-The finished app is `pkg/PPSA99997`; the zip lands in `dist/`.
+The finished app is `pkg/PPSA98787`; the zip lands in `dist/`.
 
 ## The Nuvio key
 
@@ -56,5 +56,5 @@ The app itself never talks to the internet; the helpers do.
 
 ```
 python art/make_art.py 3840 out
-texconv -f BC7_UNORM -dx10 -m 1 -y -o pkg/PPSA99997/sce_sys out/pic0.png out/pic1.png
+texconv -f BC7_UNORM -dx10 -m 1 -y -o pkg/PPSA98787/sce_sys out/pic0.png out/pic1.png
 ```

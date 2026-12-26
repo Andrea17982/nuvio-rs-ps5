@@ -7,7 +7,7 @@
     python build.py test       tests on the PC, and pictures of every screen in previews/
     python build.py all        everything above
 
-The finished app is the folder pkg/PPSA99997.
+The finished app is the folder pkg/PPSA98787.
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import os
@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(ROOT, "pkg", "PPSA99997", "assets")
+ASSETS = os.path.join(ROOT, "pkg", "PPSA98787", "assets")
 BUILDER, FFMPEG = "nuvio-rs-builder:latest", "nuvio-rs-ffmpeg:subs"
 
 

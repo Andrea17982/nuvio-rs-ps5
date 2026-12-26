@@ -8,8 +8,8 @@ previews/
 /usenet/cacert.pem
 __pycache__/
 *.pyc
-/pkg/PPSA99997/eboot.bin
-/pkg/PPSA99997/sce_module/
+/pkg/PPSA98787/eboot.bin
+/pkg/PPSA98787/sce_module/
 
 # Never publish
 /src/nuvio_public_key.txt

@@ -57,10 +57,13 @@ confirmed it yet. Please report how it goes. Don't update your PS5 for this app.
 ## Install
 
 1. Download the zip from [Releases](../../releases) and unpack it.
-2. Copy the whole `PPSA99997` folder to `/data/homebrew/` on the PS5 by FTP.
-   You should end up with `/data/homebrew/PPSA99997/eboot.bin`.
+2. Copy the whole `PPSA98787` folder to `/data/homebrew/` on the PS5 by FTP.
+   You should end up with `/data/homebrew/PPSA98787/eboot.bin`.
 3. Let ShadowMountPlus scan. **Nuvio RS** appears on the home screen.
 4. After every PS5 restart, run your jailbreak, kstuff and ELF loader before opening it.
+
+**Coming from 0.14.4?** The app now has its own ID (`PPSA98787`), so it gets a new tile. When it works, delete
+the old tile and `/data/homebrew/PPSA99997`. Your login and settings stay.
 
 The app starts its own helpers. [`docs/SETUP.txt`](docs/SETUP.txt) has the full guide: sound settings, USB,
 Usenet and updating.

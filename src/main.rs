@@ -1,4 +1,4 @@
-//! nuvio-rs v0.14.4 — Nuvio Android TV port for PS5 (PPSA99997).
+//! nuvio-rs v0.14.5 — Nuvio Android TV port for PS5 (PPSA98787).
 //! Native Rust UI (no browser) backed by the verified EVO AGC GPU 4K HDR10/DV
 //! player, libSceVideodec2 hardware decode, FFmpeg/libdav1d, and libSceAudioOut.
 
@@ -3231,7 +3231,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         log_bytes(
             fd,
             format!(
-                "[nuvio-rs] v0.14.4 booted (metas={} addons={} theme={})",
+                "[nuvio-rs] v0.14.5 booted (metas={} addons={} theme={})",
                 state.metas.len(),
                 store.addons.len(),
                 state.theme.label()
@@ -3309,7 +3309,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
             log_bytes(
                 fd,
                 format!(
-                    "[nuvio-rs] headless v0.14.4 rendered {}/{} screens ok (metas={} streams={})",
+                    "[nuvio-rs] headless v0.14.5 rendered {}/{} screens ok (metas={} streams={})",
                     8,
                     8,
                     state.metas.len(),

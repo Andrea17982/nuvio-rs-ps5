@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.request
 
-ID = "PPSA99997"
+ID = "PPSA98787"
 ROOT = "/data/homebrew/" + ID
 HERE = os.path.dirname(os.path.abspath(__file__))
 NEEDED = ["eboot.bin", "sce_module/libc.prx", "assets/cacert.pem", "assets/ps5-streambuf.elf",
@@ -32,7 +32,7 @@ NEEDED = ["eboot.bin", "sce_module/libc.prx", "assets/cacert.pem", "assets/ps5-s
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("address", help="the PS5's address in your network")
 p.add_argument("--go", action="store_true", help="really do it")
-p.add_argument("--app", default=os.path.join(HERE, "..", "pkg", ID), help="the PPSA99997 folder")
+p.add_argument("--app", default=os.path.join(HERE, "..", "pkg", ID), help="the PPSA98787 folder")
 p.add_argument("--ftp-port", type=int, default=2121)
 args = p.parse_args()
 

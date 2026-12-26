@@ -1,5 +1,10 @@
 # Changes
 
+## 0.14.5
+
+- The app has its own ID, `PPSA98787`, so it no longer clashes with Nuvio PS5. It gets a new tile; login and
+  settings stay. The old `PPSA99997` tile and folder can be deleted.
+
 ## 0.14.4 (first public release)
 
 - Episodes show how long they are and when they aired.

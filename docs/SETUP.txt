@@ -10,8 +10,8 @@ YOU NEED
 - An ELF loader (port 9021) and an FTP server on the PS5
 
 INSTALL (once)
-1. Copy the whole PPSA99997 folder by FTP to /data/homebrew/
-   You should end up with /data/homebrew/PPSA99997/eboot.bin
+1. Copy the whole PPSA98787 folder by FTP to /data/homebrew/
+   You should end up with /data/homebrew/PPSA98787/eboot.bin
 2. Let ShadowMountPlus scan. The app is called "Nuvio RS".
 
 AFTER EVERY PS5 RESTART
@@ -20,7 +20,11 @@ AFTER EVERY PS5 RESTART
    If Nuvio says its helper is not running, the ELF loader isn't on (port 9021).
 
 UPDATING FROM AN OLDER VERSION
-- Close Nuvio and copy the PPSA99997 folder over the old one.
+- Close Nuvio and copy the PPSA98787 folder over the old one.
+- Coming from 0.14.4 or older: the app now has its own ID, so it gets a new tile.
+  Copy the PPSA98787 folder, check that it works, then delete the old Nuvio RS
+  tile and its folder /data/homebrew/PPSA99997. Your login and settings stay.
+  Do not delete PPSA99997 if you use the other app, "Nuvio PS5", with that ID.
 - If the home screen picture did not change, remove the tile in ShadowMountPlus
   and let it scan again. Your login and settings stay.
 

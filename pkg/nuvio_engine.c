@@ -1,6 +1,6 @@
 /*
  * nuvio_engine.c — Unified bare-metal AGC GPU display + multi-threaded hardware
- * 4K HDR10/DV video playback engine for Nuvio RS (PPSA99997).
+ * 4K HDR10/DV video playback engine for Nuvio RS (PPSA98787).
  *
  * Uses EVO-PLAYER-PS5's proven modules:
  *   - evo_agc_runtime (native 4K/1080p GPU scanout, HDR10 PQ switching, DV P5/7/8 shaders)
