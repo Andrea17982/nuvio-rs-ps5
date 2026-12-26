@@ -1,0 +1,39 @@
+# Changes
+
+## 0.14.4 (first public release)
+
+- Episodes show how long they are and when they aired.
+- Profile pictures are kept on the console, so they are there at once.
+- The helpers only answer the PS5 itself, always check certificates, and keep their logs small.
+- Usenet: uploads with scrambled names play when they are plain RAR sets; others say why they can't.
+- Short descriptions no longer end in dots.
+- No home screen music.
+
+## 0.14.3
+
+- Title pages open at once; the details glide and fade in when they arrive.
+- Trailers play inside the app and start in about two seconds. Nothing is asked from YouTube before you press the button.
+- New home screen picture, launch picture.
+- Cast and More Like This tabs, profile pictures, English as the default sound.
+
+## 0.14.0
+
+- Skip intro, recap and credits. Subtitles from add-ons and from files next to a USB film.
+- Library, and sharing changes with your Nuvio account (off by default).
+
+## 0.13.0
+
+- Films from a USB drive.
+
+## 0.12.1
+
+- Fixes for starting and closing the app without a network.
+
+## 0.12.0
+
+- Sound for receivers and soundbars: Dolby Digital, DTS, Dolby Digital Plus and TrueHD over HDMI.
+- Audio and subtitles screen. Blu-ray and DVD subtitles.
+
+## 0.11.0 and earlier
+
+- Nuvio account, profiles, Continue Watching, TorBox, Usenet, and the player.

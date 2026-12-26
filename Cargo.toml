@@ -1,0 +1,19 @@
+[package]
+name = "nuvio-rs"
+version = "0.4.0"
+edition = "2021"
+
+[lib]
+name = "nuvio_rs"
+path = "src/main.rs"
+crate-type = ["staticlib"]
+
+[[bin]]
+name = "nuvio-rs"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+panic = "abort"
+strip = "symbols"

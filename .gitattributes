@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.at9 binary
+*.dds binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.ttf binary
+*_ttf.h linguist-generated
+pkg/evo-ref/** linguist-vendored
+pkg/third_party/** linguist-vendored
+tools/ps5-at9-converter/** linguist-vendored

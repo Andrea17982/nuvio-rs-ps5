@@ -1,0 +1,11 @@
+{
+  "host": "news.example.com",
+  "port": 563,
+  "tls": true,
+  "user": "YOUR_USERNAME",
+  "pass": "YOUR_PASSWORD",
+  "conns": 10,
+  "indexers": [
+    { "name": "My indexer", "url": "https://indexer.example.com/api", "api_key": "YOUR_KEY" }
+  ]
+}

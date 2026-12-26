@@ -1,0 +1,125 @@
+# Same FFmpeg as Dockerfile.ffmpeg, plus the HDMI bitstream packer, an AC-3 encoder,
+# picture subtitles (Blu-ray, DVD) and zlib, which many MKV files use for their subtitles.
+FROM nuvio-rs-ffmpeg:latest
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Download FFmpeg 7.1.1 (exact version pinned by EVO-PLAYER-PS5 & nuvio-pro-ps5)
+RUN curl -sSL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz -o /tmp/ffmpeg-7.1.1.tar.xz && \
+    mkdir -p /tmp/ffmpeg-src && \
+    tar -xJf /tmp/ffmpeg-7.1.1.tar.xz -C /tmp/ffmpeg-src --strip-components=1 && \
+    rm -f /tmp/ffmpeg-7.1.1.tar.xz
+
+RUN curl -sSL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz | tar -xz -C /tmp && \
+    cd /tmp/zlib-1.3.1 && \
+    CC=/opt/ps5sdk/bin/prospero-clang AR=/opt/ps5sdk/bin/prospero-ar RANLIB=/opt/ps5sdk/bin/prospero-ranlib \
+    CFLAGS="-fPIC -femulated-tls -fno-plt -fno-stack-protector -O2" ./configure --static --prefix=/opt/ps5ffmpeg && \
+    make -j"$(nproc)" libz.a && cp libz.a /opt/ps5ffmpeg/lib/ && cp zlib.h zconf.h /opt/ps5ffmpeg/include/ && \
+    rm -rf /tmp/zlib-1.3.1
+
+# Configure & build full minimal static FFmpeg 7.1.1 + libdav1d for PS5 native-app PIE linking
+RUN cd /tmp/ffmpeg-src && \
+    export PKG_CONFIG_PATH=/opt/ps5ffmpeg/lib/pkgconfig:/opt/ps5ffmpeg/lib/x86_64-linux-gnu/pkgconfig && \
+    ./configure \
+      --prefix=/opt/ps5ffmpeg \
+      --enable-cross-compile \
+      --cross-prefix=/opt/ps5sdk/bin/prospero- \
+      --enable-static \
+      --disable-shared \
+      --arch=x86_64 \
+      --target-os=freebsd \
+      --cc=/opt/ps5sdk/bin/prospero-clang \
+      --cxx=/opt/ps5sdk/bin/prospero-clang++ \
+      --nm=/opt/ps5sdk/bin/prospero-nm \
+      --strip=/opt/ps5sdk/bin/prospero-strip \
+      --ar=/opt/ps5sdk/bin/prospero-ar \
+      --ranlib=/opt/ps5sdk/bin/prospero-ranlib \
+      --pkg-config=pkg-config \
+      --extra-cflags="-fPIC -femulated-tls -fno-plt -fno-stack-protector -O2 -I/opt/ps5ffmpeg/include" \
+      --extra-ldflags="-L/opt/ps5ffmpeg/lib" \
+      --disable-debug \
+      --disable-doc \
+      --disable-programs \
+      --disable-everything \
+      --disable-avdevice \
+      --disable-postproc \
+      --disable-encoders \
+      --disable-muxers \
+      --disable-bsfs \
+      --enable-muxer=spdif \
+      --enable-encoder=ac3 \
+      --enable-bsf=h264_mp4toannexb \
+      --enable-bsf=hevc_mp4toannexb \
+      --enable-bsf=vp9_superframe_split \
+      --disable-devices \
+      --disable-filters \
+      --disable-iconv \
+      --disable-xlib \
+      --disable-sdl2 \
+      --disable-bzlib \
+      --disable-lzma \
+      --enable-zlib \
+      --enable-network \
+      --enable-libdav1d \
+      --enable-protocol=http \
+      --enable-protocol=tcp \
+      --enable-protocol=file \
+      --enable-demuxer=matroska \
+      --enable-demuxer=mov \
+      --enable-demuxer=mpegts \
+      --enable-demuxer=avi \
+      --enable-demuxer=asf \
+      --enable-demuxer=flv \
+      --enable-decoder=libdav1d \
+      --enable-decoder=h264 \
+      --enable-decoder=hevc \
+      --enable-decoder=vp9 \
+      --enable-decoder=vp8 \
+      --enable-decoder=vc1 \
+      --enable-decoder=mpeg2video \
+      --enable-decoder=mpeg4 \
+      --enable-decoder=msmpeg4v3 \
+      --enable-decoder=aac \
+      --enable-decoder=aac_latm \
+      --enable-decoder=ac3 \
+      --enable-decoder=eac3 \
+      --enable-decoder=truehd \
+      --enable-decoder=mlp \
+      --enable-decoder=dca \
+      --enable-decoder=flac \
+      --enable-decoder=opus \
+      --enable-decoder=vorbis \
+      --enable-decoder=mp3 \
+      --enable-decoder=mp2 \
+      --enable-decoder=alac \
+      --enable-decoder=pcm_s16le \
+      --enable-decoder=pcm_s16be \
+      --enable-decoder=pcm_s24le \
+      --enable-decoder=pcm_s24be \
+      --enable-decoder=pcm_f32le \
+      --enable-decoder=pcm_bluray \
+      --enable-decoder=pcm_dvd \
+      --enable-decoder=subrip \
+      --enable-decoder=ass \
+      --enable-decoder=ssa \
+      --enable-decoder=webvtt \
+      --enable-decoder=mov_text \
+      --enable-decoder=pgssub \
+      --enable-decoder=dvdsub \
+      --enable-parser=h264 \
+      --enable-parser=hevc \
+      --enable-parser=vp9 \
+      --enable-parser=av1 \
+      --enable-parser=aac \
+      --enable-parser=ac3 \
+      --enable-parser=dca \
+      --enable-parser=opus \
+      --enable-parser=mpegaudio \
+      --enable-parser=mlp \
+      --enable-parser=vc1 \
+      --enable-parser=mpegvideo \
+      --enable-swscale \
+      --enable-swresample && \
+    make -j"$(nproc)" && \
+    make install && \
+    rm -rf /tmp/ffmpeg-src && \
+    ls -la /opt/ps5ffmpeg/lib/

@@ -1,0 +1,4 @@
+[package]
+name = "nuvio-rs-host-check"
+version = "0.4.0"
+edition = "2021"

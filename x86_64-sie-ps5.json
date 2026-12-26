@@ -1,0 +1,39 @@
+{
+  "llvm-target": "x86_64-sie-ps5",
+  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+  "arch": "x86_64",
+  "target-endian": "little",
+  "target-pointer-width": 64,
+  "target-c-int-width": 32,
+  "os": "freebsd",
+  "env": "",
+  "vendor": "sie",
+  "linker-flavor": "gcc",
+  "linker": "/opt/ps5sdk/bin/prospero-clang",
+  "panic-strategy": "abort",
+  "relocation-model": "pic",
+  "position-independent-executables": true,
+  "has-rpath": false,
+  "dynamic-linking": false,
+  "disable-redzone": true,
+  "cpu": "znver2",
+  "features": "-mmx,+sse,+sse2,+sse3,+ssse3,+sse4.1,+sse4.2,+avx,+avx2,+fma",
+  "pre-link-args": {
+    "gcc": [
+      "-Wl,-gc-sections"
+    ]
+  },
+  "late-link-args": {
+    "gcc": [
+      "-Wl,--start-group",
+      "-L/opt/ps5sdk/target/lib",
+      "-lc",
+      "-lSceLibcInternal",
+      "-lkernel_sys",
+      "-lSceUserService",
+      "-lScePad",
+      "-lSceVideoOut",
+      "-Wl,--end-group"
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+# Built files
+target/
+dist/
+previews/
+*.log
+*.elf
+/streambuf/cacert.pem
+/usenet/cacert.pem
+__pycache__/
+*.pyc
+/pkg/PPSA99997/eboot.bin
+/pkg/PPSA99997/sce_module/
+
+# Never publish
+/src/nuvio_public_key.txt
+.env*
+account.json
+addons.json
+debrid.json
+config.json

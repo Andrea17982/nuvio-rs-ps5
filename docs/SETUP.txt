@@ -1,0 +1,58 @@
+NUVIO RS FOR PS5 - v{VERSION}
+
+Unofficial fan project, not made by Nuvio or Sony. Only tested on firmware 14.23.
+Do not update your PS5 for this.
+
+YOU NEED
+- A jailbroken PS5 with working kstuff
+- ShadowMountPlus, or something else that adds apps from /data/homebrew to the
+  home screen. Without it the app does not appear.
+- An ELF loader (port 9021) and an FTP server on the PS5
+
+INSTALL (once)
+1. Copy the whole PPSA99997 folder by FTP to /data/homebrew/
+   You should end up with /data/homebrew/PPSA99997/eboot.bin
+2. Let ShadowMountPlus scan. The app is called "Nuvio RS".
+
+AFTER EVERY PS5 RESTART
+1. Run your jailbreak, kstuff and ELF loader.
+2. Open Nuvio. It starts its own helpers, you don't have to send anything.
+   If Nuvio says its helper is not running, the ELF loader isn't on (port 9021).
+
+UPDATING FROM AN OLDER VERSION
+- Close Nuvio and copy the PPSA99997 folder over the old one.
+- If the home screen picture did not change, remove the tile in ShadowMountPlus
+  and let it scan again. Your login and settings stay.
+
+FIRST START
+- Scan the QR code to sign in to your own Nuvio account, or skip it.
+- Your add-ons come from your account. TorBox can be connected in Settings.
+
+SOUND (Settings, Playback, "Sound output")
+- Full passthrough: for a receiver with Atmos. TrueHD and Dolby Digital Plus are
+  sent untouched. DTS, DTS-HD MA and FLAC are unpacked and sent as 7.1 PCM.
+- 7.1 PCM: everything is unpacked. Try this if TrueHD stays silent.
+- Dolby Digital + DTS: sends normal DTS (up to 5.1) untouched.
+- Dolby Digital 5.1: for most soundbars.
+- Press Square during a film to see and change the audio tracks.
+
+FILMS FROM A USB DRIVE
+- Use a drive in exFAT or FAT32 format. The PS5 cannot read NTFS.
+- In Nuvio: Circle, then USB drive. Open a folder with Cross and pick a film.
+- Nuvio remembers where you stopped. Square starts a film from the beginning.
+- Subtitle files with the same name as the film, in the same folder, are found.
+
+CLOSING NUVIO
+- Press Circle until the menu on the left is open, then Circle twice.
+
+USENET (optional)
+1. Fill in usenet-config-example.json with your own provider and indexer.
+   The indexer url has to end in /api
+2. Rename it to config.json and put it in /data/usenet/ on the PS5.
+3. Close Nuvio and open it again.
+
+IF SOMETHING BREAKS
+- Send /data/nuvio-rs/nuvio-rs.log and your firmware version.
+- Do NOT send other files from /data/nuvio-rs or /data/usenet: they hold your
+  logins.
+- Did it break after an update? Restart the PS5 once, so old helpers are gone.

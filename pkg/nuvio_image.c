@@ -1,0 +1,470 @@
+/* Image decode (JPEG/PNG via stb_image, WebP via libwebp) + bounded background fetch queue for
+ * Nuvio RS. Fetches through local ps5-streambuf (127.0.0.1:8787/proxy), never
+ * through OS DNS/getaddrinfo. Shared by PS5 and host-check. */
+#define _POSIX_C_SOURCE 200809L
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define STBI_NO_STDIO
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_NO_GIF
+#define STBI_NO_PSD
+#define STBI_NO_TGA
+#define STBI_NO_BMP
+#define STBI_NO_PNM
+#define STBI_MAX_DIMENSIONS 4096
+#define STBI_ASSERT(x) ((void)0)
+#define STB_IMAGE_IMPLEMENTATION
+#include "third_party/stb_image.h"
+#include "third_party/libwebp/src/webp/decode.h"
+
+/* Shrink `src` to fit max_w x max_h (never enlarges). Averages the covered
+ * pixels, weighted by alpha so logo edges stay clean. Frees `src` when it
+ * returns a new buffer. */
+static uint32_t *img_shrink(uint32_t *src, int *w, int *h, int max_w, int max_h) {
+    int sw = *w, sh = *h, dw = sw, dh = sh;
+    if (max_w <= 0 || max_h <= 0 || (sw <= max_w && sh <= max_h)) return src;
+    if ((int64_t)sw * max_h > (int64_t)sh * max_w) {
+        dw = max_w;
+        dh = (int)((int64_t)sh * max_w / sw);
+    } else {
+        dh = max_h;
+        dw = (int)((int64_t)sw * max_h / sh);
+    }
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    uint32_t *dst = (uint32_t *)malloc((size_t)dw * (size_t)dh * 4u);
+    if (!dst) return src;
+    for (int y = 0; y < dh; ++y) {
+        int y0 = (int)((int64_t)y * sh / dh), y1 = (int)((int64_t)(y + 1) * sh / dh);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; ++x) {
+            int x0 = (int)((int64_t)x * sw / dw), x1 = (int)((int64_t)(x + 1) * sw / dw);
+            if (x1 <= x0) x1 = x0 + 1;
+            uint64_t sa = 0, sr = 0, sg = 0, sb = 0;
+            for (int yy = y0; yy < y1; ++yy) {
+                const uint32_t *row = src + (size_t)yy * (size_t)sw;
+                for (int xx = x0; xx < x1; ++xx) {
+                    uint32_t c = row[xx], al = c >> 24;
+                    sa += al;
+                    sr += (uint64_t)((c >> 16) & 255u) * al;
+                    sg += (uint64_t)((c >> 8) & 255u) * al;
+                    sb += (uint64_t)(c & 255u) * al;
+                }
+            }
+            uint32_t n = (uint32_t)(y1 - y0) * (uint32_t)(x1 - x0), out = 0;
+            if (sa) {
+                out = ((uint32_t)((sa + n / 2) / n) << 24) | ((uint32_t)((sr + sa / 2) / sa) << 16) |
+                      ((uint32_t)((sg + sa / 2) / sa) << 8) | (uint32_t)((sb + sa / 2) / sa);
+            }
+            dst[(size_t)y * (size_t)dw + (size_t)x] = out;
+        }
+    }
+    free(src);
+    *w = dw;
+    *h = dh;
+    return dst;
+}
+
+int nuvio_image_decode_fit(const uint8_t *data, int len, int max_w, int max_h,
+                           int *out_w, int *out_h, uint32_t **out_argb) {
+    if (!data || len <= 0 || !out_w || !out_h || !out_argb) return -1;
+    *out_w = *out_h = 0;
+    *out_argb = NULL;
+    int w = 0, h = 0, comp = 0;
+    uint32_t *argb = NULL;
+    if (len > 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) {
+        if (!WebPGetInfo(data, (size_t)len, &w, &h)) return -2;
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -3;
+        argb = (uint32_t *)malloc((size_t)w * (size_t)h * 4u);
+        if (!argb) return -6;
+        /* B,G,R,A bytes are 0xAARRGGBB on little-endian. */
+        if (!WebPDecodeBGRAInto(data, (size_t)len, (uint8_t *)argb, (size_t)w * (size_t)h * 4u, w * 4)) {
+            free(argb);
+            return -4;
+        }
+    } else {
+        if (!stbi_info_from_memory(data, len, &w, &h, &comp)) return -2;
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -3;
+        unsigned char *rgba = stbi_load_from_memory(data, len, &w, &h, &comp, 4);
+        if (!rgba) return -4;
+        /* Same size per pixel, so swap in place. */
+        size_t count = (size_t)w * (size_t)h;
+        argb = (uint32_t *)(void *)rgba;
+        for (size_t i = 0; i < count; ++i) {
+            uint32_t r = rgba[i * 4 + 0], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2], a = rgba[i * 4 + 3];
+            argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    argb = img_shrink(argb, &w, &h, max_w, max_h);
+    *out_w = w;
+    *out_h = h;
+    *out_argb = argb;
+    return 0;
+}
+
+int nuvio_image_decode(const uint8_t *data, int len, int *out_w, int *out_h,
+                       uint32_t **out_argb) {
+    return nuvio_image_decode_fit(data, len, 0, 0, out_w, out_h, out_argb);
+}
+
+void nuvio_image_free(void *p) { free(p); }
+
+/* ------------------------------------------------------------------ */
+/* Bounded background fetch queue via local streambuf /proxy.          */
+
+#define IMG_MAX_URL 1024
+#define IMG_QUEUE_CAP 96
+#define IMG_DONE_CAP 96
+#define IMG_WORKERS 6
+#define IMG_MAX_BYTES (12 * 1024 * 1024)
+/* A leading '\x01' in the key asks for the small card version of the URL. */
+#define IMG_CARD_MARK '\x01'
+/* '\x02' does the same and keeps the file, so it is there at once next time. */
+#define IMG_KEEP_MARK '\x02'
+#define IMG_KEEP_DAYS 30
+#ifndef IMG_KEEP_DIR
+#define IMG_KEEP_DIR "/data/nuvio-rs/avatars"
+#endif
+#define IMG_CARD_MAX 640
+
+typedef struct {
+    char url[IMG_MAX_URL];
+    int state; /* 0=free, 1=queued, 2=inflight */
+    uint64_t seq;
+} ImgReq;
+
+typedef struct {
+    char url[IMG_MAX_URL];
+    int w;
+    int h;
+    uint32_t *pixels; /* ownership transferred to caller on take */
+    int result;       /* 0 ok, negative failure */
+    uint64_t seq;
+} ImgDone;
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
+static ImgReq g_reqs[IMG_QUEUE_CAP];
+static ImgDone g_done[IMG_DONE_CAP];
+static int g_workers = 0;
+static uint64_t g_seq = 0;
+
+static int img_url_encode(const char *src, char *dst, size_t cap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t n = 0;
+    if (!src || !dst || cap < 4) return -1;
+    for (const unsigned char *p = (const unsigned char *)src; *p; ++p) {
+        unsigned char c = *p;
+        int safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                   c == '.' || c == '~';
+        size_t need = safe ? 1 : 3;
+        if (n + need + 1 >= cap) return -1;
+        if (safe) {
+            dst[n++] = (char)c;
+        } else {
+            dst[n++] = '%';
+            dst[n++] = hex[c >> 4];
+            dst[n++] = hex[c & 15];
+        }
+    }
+    dst[n] = 0;
+    return 0;
+}
+
+static int img_fetch_http(const char *url, uint8_t **out_buf, size_t *out_len) {
+    if (!url || !*url || !out_buf || !out_len) return -1;
+    *out_buf = NULL;
+    *out_len = 0;
+    char enc[IMG_MAX_URL * 3];
+    if (img_url_encode(url, enc, sizeof(enc)) != 0) return -2;
+    char req[IMG_MAX_URL * 3 + 256];
+    int rn = snprintf(req, sizeof(req),
+                      "GET /fetch?url=%s HTTP/1.1\r\n"
+                      "Host: 127.0.0.1\r\n"
+                      "Connection: close\r\n\r\n",
+                      enc);
+    if (rn <= 0 || (size_t)rn >= sizeof(req)) return -3;
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -4;
+    struct timeval tv;
+    tv.tv_sec = 10;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+#ifndef __linux__
+    sa.sin_len = sizeof(sa);
+#endif
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(8787);
+    sa.sin_addr.s_addr = htonl(0x7F000001u);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return -5;
+    }
+    size_t sent = 0;
+    while (sent < (size_t)rn) {
+        ssize_t n = send(fd, req + sent, (size_t)rn - sent, 0);
+        if (n <= 0) { close(fd); return -6; }
+        sent += (size_t)n;
+    }
+    size_t cap = 65536;
+    size_t len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { close(fd); return -7; }
+    for (;;) {
+        if (len == cap) {
+            if (cap >= IMG_MAX_BYTES + 65536) break;
+            size_t ncap = cap * 2;
+            if (ncap > IMG_MAX_BYTES + 65536) ncap = IMG_MAX_BYTES + 65536;
+            uint8_t *nb = (uint8_t *)realloc(buf, ncap);
+            if (!nb) { free(buf); close(fd); return -8; }
+            buf = nb;
+            cap = ncap;
+        }
+        ssize_t n = recv(fd, buf + len, cap - len, 0);
+        if (n <= 0) break;
+        len += (size_t)n;
+        if (len > IMG_MAX_BYTES + 65536) break;
+    }
+    close(fd);
+    if (len < 16) { free(buf); return -9; }
+    if (memcmp(buf, "HTTP/1.1 200", 12) != 0 && memcmp(buf, "HTTP/1.1 206", 12) != 0) {
+        free(buf);
+        return -10;
+    }
+    uint8_t *hdr_end = NULL;
+    for (size_t i = 0; i + 3 < len; ++i) {
+        if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            hdr_end = buf + i + 4;
+            break;
+        }
+    }
+    if (!hdr_end) { free(buf); return -11; }
+    size_t hlen = (size_t)(hdr_end - buf);
+    size_t blen = len - hlen;
+    if (blen == 0 || blen > IMG_MAX_BYTES) { free(buf); return -12; }
+    uint8_t *body = (uint8_t *)malloc(blen);
+    if (!body) { free(buf); return -13; }
+    memcpy(body, hdr_end, blen);
+    free(buf);
+    *out_buf = body;
+    *out_len = blen;
+    return 0;
+}
+
+/* Kept pictures are named after a hash, never after the link. */
+static void img_keep_path(const char *url, char *out, size_t cap, const char *end) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)url; *p; ++p) h = (h ^ *p) * 1099511628211ULL;
+    snprintf(out, cap, "%s/%016llx%s", IMG_KEEP_DIR, (unsigned long long)h, end);
+}
+
+static int img_keep_load(const char *url, uint8_t **out, size_t *out_len) {
+    char path[128];
+    struct stat st;
+    img_keep_path(url, path, sizeof(path), ".img");
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > IMG_MAX_BYTES ||
+        time(NULL) - st.st_mtime > (time_t)IMG_KEEP_DAYS * 86400) {
+        close(fd);
+        return -1;
+    }
+    size_t len = (size_t)st.st_size, at = 0;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    while (buf && at < len) {
+        ssize_t n = read(fd, buf + at, len - at);
+        if (n <= 0) break;
+        at += (size_t)n;
+    }
+    close(fd);
+    if (!buf || at != len) { free(buf); return -1; }
+    *out = buf;
+    *out_len = len;
+    return 0;
+}
+
+static void img_keep_save(const char *url, const uint8_t *data, size_t len) {
+    char path[128], tmp[128];
+    img_keep_path(url, path, sizeof(path), ".img");
+    img_keep_path(url, tmp, sizeof(tmp), ".new");
+    (void)mkdir(IMG_KEEP_DIR, 0777);
+    (void)chmod(IMG_KEEP_DIR, 0777); /* so it can be deleted over FTP */
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    size_t at = 0;
+    while (at < len) {
+        ssize_t n = write(fd, data + at, len - at);
+        if (n <= 0) break;
+        at += (size_t)n;
+    }
+    close(fd);
+    if (at != len || rename(tmp, path) != 0) (void)unlink(tmp);
+}
+
+static void *img_worker_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        char url[IMG_MAX_URL];
+        int pick = -1;
+        pthread_mutex_lock(&g_mu);
+        for (;;) {
+            /* Newest first: what is on screen now matters more than what scrolled away. */
+            for (int i = 0; i < IMG_QUEUE_CAP; ++i)
+                if (g_reqs[i].state == 1 && (pick < 0 || g_reqs[i].seq > g_reqs[pick].seq)) pick = i;
+            if (pick >= 0) break;
+            pthread_cond_wait(&g_cv, &g_mu);
+        }
+        g_reqs[pick].state = 2;
+        memcpy(url, g_reqs[pick].url, sizeof(url));
+        pthread_mutex_unlock(&g_mu);
+
+        int keep = url[0] == IMG_KEEP_MARK, card = keep || url[0] == IMG_CARD_MARK, kept = 0;
+        uint8_t *raw = NULL;
+        size_t raw_len = 0;
+        int w = 0, h = 0, rc;
+        uint32_t *pixels = NULL;
+        if (keep && img_keep_load(url + 1, &raw, &raw_len) == 0) {
+            kept = nuvio_image_decode_fit(raw, (int)raw_len, IMG_CARD_MAX, IMG_CARD_MAX, &w, &h, &pixels) == 0;
+            free(raw);
+            raw = NULL;
+        }
+        rc = kept ? 0 : img_fetch_http(url + card, &raw, &raw_len);
+        if (rc == 0 && !kept) {
+            rc = nuvio_image_decode_fit(raw, (int)raw_len, card ? IMG_CARD_MAX : 1920,
+                                        card ? IMG_CARD_MAX : 1080, &w, &h, &pixels);
+            if (rc != 0) rc -= 100; /* tells decode errors from download errors */
+            else if (keep) img_keep_save(url + 1, raw, raw_len);
+            free(raw);
+        }
+        pthread_mutex_lock(&g_mu);
+        int slot = 0;
+        for (int i = 0; i < IMG_DONE_CAP; ++i) {
+            if (g_done[i].url[0] == 0) { slot = i; break; }
+            if (g_done[i].seq < g_done[slot].seq) slot = i;
+        }
+        if (g_done[slot].url[0] && g_done[slot].pixels) free(g_done[slot].pixels);
+        memcpy(g_done[slot].url, url, sizeof(url));
+        g_done[slot].w = w;
+        g_done[slot].h = h;
+        g_done[slot].pixels = pixels;
+        g_done[slot].result = rc;
+        g_done[slot].seq = ++g_seq;
+        g_reqs[pick].state = 0;
+        g_reqs[pick].url[0] = 0;
+        pthread_mutex_unlock(&g_mu);
+    }
+    return NULL;
+}
+
+int nuvio_img_enqueue(const char *url) {
+    if (!url || !*url || strlen(url) >= IMG_MAX_URL - 4) return 0;
+    const char *u = url + (url[0] == IMG_CARD_MARK || url[0] == IMG_KEEP_MARK);
+    if (strncmp(u, "http://", 7) != 0 && strncmp(u, "https://", 8) != 0) return 0;
+    pthread_mutex_lock(&g_mu);
+    if (g_workers < IMG_WORKERS) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 512 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        while (g_workers < IMG_WORKERS) {
+            pthread_t t;
+            if (pthread_create(&t, &attr, img_worker_main, NULL) != 0) break;
+            g_workers++;
+        }
+        pthread_attr_destroy(&attr);
+        if (g_workers == 0) {
+            pthread_mutex_unlock(&g_mu);
+            return 0;
+        }
+    }
+    int slot = -1, oldest = -1;
+    for (int i = 0; i < IMG_QUEUE_CAP; ++i) {
+        if (g_reqs[i].state == 0) {
+            if (slot < 0) slot = i;
+        } else if (strcmp(g_reqs[i].url, url) == 0) {
+            g_reqs[i].seq = ++g_seq;
+            pthread_mutex_unlock(&g_mu);
+            return 1;
+        } else if (g_reqs[i].state == 1 && (oldest < 0 || g_reqs[i].seq < g_reqs[oldest].seq)) {
+            oldest = i;
+        }
+    }
+    for (int i = 0; i < IMG_DONE_CAP; ++i) {
+        if (g_done[i].url[0] && strcmp(g_done[i].url, url) == 0) {
+            pthread_mutex_unlock(&g_mu);
+            return 1;
+        }
+    }
+    /* Full: forget the oldest waiting request; it is asked for again if it comes back on screen. */
+    if (slot < 0) slot = oldest;
+    if (slot < 0) {
+        pthread_mutex_unlock(&g_mu);
+        return 2; /* try again later */
+    }
+    snprintf(g_reqs[slot].url, sizeof(g_reqs[slot].url), "%s", url);
+    g_reqs[slot].state = 1;
+    g_reqs[slot].seq = ++g_seq;
+    pthread_cond_signal(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+    return 1;
+}
+
+/* Take ownership of a finished image. Returns 1 when taken (result==0 means
+ * pixels valid; result<0 means fetch/decode failed), 0 if not ready yet,
+ * -1 when the request is gone (dropped from a full queue). */
+int nuvio_img_take(const char *url, int *out_w, int *out_h,
+                   uint32_t **out_pixels, int *out_result) {
+    if (!url || !out_w || !out_h || !out_pixels) return 0;
+    *out_w = *out_h = 0;
+    *out_pixels = NULL;
+    if (out_result) *out_result = -999;
+    int ret = -1;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < IMG_DONE_CAP; ++i) {
+        if (g_done[i].url[0] && strcmp(g_done[i].url, url) == 0) {
+            *out_w = g_done[i].w;
+            *out_h = g_done[i].h;
+            *out_pixels = g_done[i].pixels;
+            if (out_result) *out_result = g_done[i].result;
+            g_done[i].pixels = NULL;
+            g_done[i].url[0] = 0;
+            ret = 1;
+            break;
+        }
+    }
+    for (int i = 0; i < IMG_QUEUE_CAP && ret < 0; ++i)
+        if (g_reqs[i].state != 0 && strcmp(g_reqs[i].url, url) == 0) ret = 0;
+    pthread_mutex_unlock(&g_mu);
+    return ret;
+}
+
+int nuvio_img_is_known(const char *url) {
+    if (!url) return 0;
+    pthread_mutex_lock(&g_mu);
+    int known = 0;
+    for (int i = 0; i < IMG_QUEUE_CAP && !known; ++i)
+        if (g_reqs[i].state != 0 && strcmp(g_reqs[i].url, url) == 0) known = 1;
+    for (int i = 0; i < IMG_DONE_CAP && !known; ++i)
+        if (g_done[i].url[0] && strcmp(g_done[i].url, url) == 0) known = 1;
+    pthread_mutex_unlock(&g_mu);
+    return known;
+}
