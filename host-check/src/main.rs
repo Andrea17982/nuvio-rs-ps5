@@ -643,6 +643,66 @@ fn test_images() {
     let t = st.get("webp").unwrap();
     assert!(t.w > 8 && t.pixels.iter().any(|p| p >> 24 == 255));
     println!("PASS images (LRU, WebP {}x{})", t.w, t.h);
+    test_image_retry(webp);
+}
+
+/// A download that failed is tried again later, a file that cannot be read is not.
+fn test_image_retry(webp: &'static [u8]) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:8787").unwrap();
+    let (tx, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut n = 0;
+        // Exactly what is asked for below, then the port is free again.
+        for c in l.incoming().take(4) {
+            let mut c = c.unwrap();
+            let mut b = [0u8; 4096];
+            let got = c.read(&mut b).unwrap();
+            let bad = String::from_utf8_lossy(&b[..got]).contains("bad");
+            n += !bad as u32;
+            let (code, body): (u32, &[u8]) = if bad { (200, b"not a picture at all") } else if n < 3 { (502, b"{}") } else { (200, webp) };
+            let _ = c.write_all(format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\n\r\n", code, body.len()).as_bytes());
+            let _ = c.write_all(body);
+            drop(c);
+            tx.send(bad).unwrap();
+        }
+    });
+    let (good, bad) = ("https://x.test/good.webp", "https://x.test/bad.webp");
+    let mut st = image::ImageStore::new();
+    let settle = |st: &mut image::ImageStore| {
+        for _ in 0..500 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            st.pump();
+            if st.pending_len() == 0 {
+                return;
+            }
+        }
+        panic!("no answer");
+    };
+    st.ensure(good);
+    st.ensure(bad);
+    settle(&mut st);
+    assert!(st.has_failed(good) && st.has_failed(bad));
+    assert_eq!(asked.try_iter().count(), 2);
+    let t = image::ImageStore::now_ms();
+    st.retry_failed(t + 20_000);
+    assert_eq!(st.pending_len(), 0); // too early
+    st.retry_failed(t + 31_000);
+    assert!(st.has_failed(good)); // the backup picture stays while it tries
+    settle(&mut st);
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [false]);
+    st.retry_failed(t + 31_000 + 600_000);
+    assert_eq!(st.pending_len(), 0); // not drawn any more: left alone
+    st.ensure(good);
+    st.retry_failed(t + 45_000);
+    assert_eq!(st.pending_len(), 0); // waits longer the second time
+    st.retry_failed(t + 70_000);
+    settle(&mut st);
+    assert!(st.is_cached(good) && !st.has_failed(good));
+    st.ensure(bad);
+    st.retry_failed(i64::MAX);
+    assert_eq!(st.pending_len(), 0); // cannot be read: never again
+    println!("PASS images (retry after a failed download)");
 }
 
 /// Random buttons on every kind of start state must never crash the app.

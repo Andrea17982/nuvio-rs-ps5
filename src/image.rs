@@ -15,6 +15,7 @@ extern "C" {
     ) -> c_int;
     fn nuvio_image_free(p: *mut c_void);
     fn nuvio_img_enqueue(url: *const u8) -> c_int;
+    fn nuvio_img_now_ms() -> i64;
     fn nuvio_img_take(
         url: *const u8,
         out_w: *mut c_int,
@@ -42,6 +43,22 @@ struct CacheEntry {
     tex: Texture,
     stamp: Cell<u64>,
 }
+
+/// A picture that did not come. It counts as failed until a retry works, so a
+/// backup picture stays in its place meanwhile.
+struct Failed {
+    url: String,
+    tries: u32,
+    /// When to download it again, None = never (it came but cannot be read).
+    retry_at: Option<i64>,
+    /// Drawn since it failed; others are not worth a retry.
+    wanted: Cell<bool>,
+}
+
+/// Wait before the first retry. It doubles every time, up to 32 times this.
+const RETRY_MS: i64 = 30_000;
+/// The C side adds this to errors of the decoder.
+const DECODE_ERROR: c_int = -100;
 
 /// First byte of a key that asks for the small (card) version of a URL.
 const CARD_MARK: char = '\u{1}';
@@ -76,7 +93,7 @@ fn host_of(url: &str) -> &str {
 pub struct ImageStore {
     entries: Vec<CacheEntry>,
     pending: Vec<String>,
-    failed: Vec<String>,
+    failed: Vec<Failed>,
     stamp: Cell<u64>,
     max_entries: usize,
     max_bytes: usize,
@@ -142,7 +159,11 @@ impl ImageStore {
     }
 
     pub fn has_failed(&self, url: &str) -> bool {
-        self.failed.iter().any(|u| u == url)
+        let f = self.failed.iter().find(|f| f.url == url);
+        if let Some(f) = f {
+            f.wanted.set(true);
+        }
+        f.is_some()
     }
 
     /// Insert a decoded texture and enforce LRU limits.
@@ -190,27 +211,50 @@ impl ImageStore {
         if url.is_empty() || self.is_cached(url) || self.pending.iter().any(|u| u == url) {
             return;
         }
-        if self.failed.iter().any(|u| u == url) {
-            return;
+        if self.has_failed(url) {
+            return; // retry_failed asks again
         }
         match Self::with_cstr(url, |p| unsafe { nuvio_img_enqueue(p) }) {
             1 => self.pending.push(String::from(url)),
-            0 => self.mark_failed(url),
+            0 => self.mark_failed(url, None),
             _ => {} // queue full: asked for again on the next draw
         }
     }
 
-    fn mark_failed(&mut self, url: &str) {
+    /// `now`: the time of a download error, None when a retry makes no sense.
+    fn mark_failed(&mut self, url: &str, now: Option<i64>) {
+        let tries = match self.failed.iter().position(|f| f.url == url) {
+            Some(i) => self.failed.remove(i).tries + 1,
+            None => 0,
+        };
         if self.failed.len() >= 600 {
             self.failed.remove(0);
         }
-        if !self.failed.iter().any(|u| u == url) {
-            self.failed.push(String::from(url));
+        let retry_at = now.map(|t| t + (RETRY_MS << tries.min(5)));
+        self.failed.push(Failed { url: String::from(url), tries, retry_at, wanted: Cell::new(false) });
+    }
+
+    /// Downloads a failed picture again when its time has come. One at a time:
+    /// a host that does not answer must not hold up the others.
+    pub fn retry_failed(&mut self, now: i64) {
+        let Some(f) = self.failed.iter().find(|f| f.wanted.get() && f.retry_at.map_or(false, |t| now >= t)) else {
+            return;
+        };
+        if self.failed.iter().any(|f| self.pending.contains(&f.url)) {
+            return;
         }
+        if Self::with_cstr(&f.url, |p| unsafe { nuvio_img_enqueue(p) }) == 1 {
+            self.pending.push(f.url.clone());
+        }
+    }
+
+    pub fn now_ms() -> i64 {
+        unsafe { nuvio_img_now_ms() }
     }
 
     /// Collect finished images. Safe to call every frame; takes at most 8.
     pub fn pump(&mut self) {
+        self.retry_failed(Self::now_ms());
         let mut taken_now = 0usize;
         let mut i = 0usize;
         while i < self.pending.len() && taken_now < 8 {
@@ -237,13 +281,14 @@ impl ImageStore {
                     pixels.extend_from_slice(core::slice::from_raw_parts(ptr, count));
                     nuvio_image_free(ptr as *mut c_void);
                 }
+                self.failed.retain(|f| f.url != url);
                 self.insert(&url, Texture { w: w as u32, h: h as u32, pixels });
                 self.decode_ok = self.decode_ok.saturating_add(1);
             } else {
                 if self.fail_log.len() < 16 {
                     self.fail_log.push((String::from(host_of(&url)), result));
                 }
-                self.mark_failed(&url);
+                self.mark_failed(&url, if result > DECODE_ERROR { Some(Self::now_ms()) } else { None });
                 self.decode_fail = self.decode_fail.saturating_add(1);
             }
         }
