@@ -584,6 +584,33 @@ fn test_first_launch_and_progress() {
     st.select_detail(movie);
     st.record_progress(5_900_000, 6_000_000, false); // the credits count as finished
     assert_eq!(st.home_rows[0].indices.len(), 1);
+    // The next episode is not out yet: the card says when, and nothing plays by itself.
+    {
+        let mut st = AppState::new();
+        st.now = 1_798_000_000; // 2026-12-23
+        let show = st.metas.iter().position(|m| m.media_type == models::MediaType::Series && m.episodes.len() > 2).unwrap();
+        for (i, e) in st.metas[show].episodes.iter_mut().enumerate() {
+            e.released = if i == 0 { "2026-12-20T00:00:00Z".into() } else { "2026-12-27T00:00:00Z".into() };
+        }
+        st.select_detail(show);
+        assert!(!st.advance_episode() && st.current_episode().unwrap().episode == 1);
+        st.record_progress(3_000_000, 3_000_000, true);
+        let e = st.progress.entries[0].clone();
+        assert_eq!((e.episode, e.badge(st.now * 1000).as_str(), e.can_mark(st.now * 1000)), (2, "Airs in 4 Days", false));
+        assert_eq!(e.badge(1_798_400_000_000), "New Episode");
+        st.now = 1_798_400_000; // 2026-12-27
+        st.select_detail(show);
+        (st.detail_season, st.detail_episode_idx) = (st.metas[show].seasons()[0], 0);
+        assert!(st.advance_episode());
+        // A new season far away: the show is watched for now.
+        let first = st.metas[show].episodes[0].clone();
+        let far = models::Episode { season: first.season + 1, released: "2027-06-01".into(), ..first.clone() };
+        st.metas[show].episodes = vec![first, far];
+        (st.detail_season, st.detail_episode_idx) = (st.metas[show].seasons()[0], 0);
+        assert!(!st.advance_episode());
+        st.record_progress(3_000_000, 3_000_000, true);
+        assert!(st.progress.entries.is_empty());
+    }
     // Options on a Continue Watching card.
     use app::CwOption::*;
     st.now = 1_800_000_000;

@@ -1245,8 +1245,20 @@ impl AppState {
         }
     }
 
-    /// Moves to the next episode (or the next season). False at the end.
+    /// Moves to the next episode if it is out. False at the end.
     pub fn advance_episode(&mut self) -> bool {
+        let keep = (self.detail_season, self.detail_episode_idx);
+        let moved = self.step_episode();
+        let out = self.current_episode().and_then(|e| crate::progress::day_ms(&e.released)).map_or(true, |t| self.now <= 0 || t <= self.now * 1000);
+        if moved && !out {
+            (self.detail_season, self.detail_episode_idx) = keep;
+        }
+        moved && out
+    }
+
+    /// The next episode, also when it has yet to air. A new season with a date
+    /// only counts once that is less than a week away, as in `progress::next_after`.
+    fn step_episode(&mut self) -> bool {
         let item = match self.metas.get(self.detail_meta_idx) {
             Some(m) if m.media_type == MediaType::Series => m,
             _ => return false,
@@ -1257,6 +1269,10 @@ impl AppState {
         }
         match item.seasons().into_iter().filter(|&n| n > self.detail_season).min() {
             Some(n) if self.detail_season > 0 => {
+                let first = item.episodes_in_season(n).first().and_then(|&i| crate::progress::day_ms(&item.episodes[i].released));
+                if self.now > 0 && first.map_or(false, |t| t > self.now * 1000 + 7 * crate::progress::DAY_MS) {
+                    return false;
+                }
                 self.detail_season = n;
                 self.detail_episode_idx = 0;
                 true
@@ -1742,8 +1758,8 @@ impl AppState {
             ..Entry::default()
         };
         let keep = (self.detail_season, self.detail_episode_idx);
-        let next = if series && self.advance_episode() {
-            self.current_episode().map(|e| (e.season, e.episode, e.title.clone()))
+        let next = if series && self.step_episode() {
+            self.current_episode().map(|e| (e.season, e.episode, e.title.clone(), e.released.clone()))
         } else {
             None
         };
