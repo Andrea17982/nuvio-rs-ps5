@@ -120,7 +120,10 @@ impl Episode {
 
 #[derive(Clone, Debug)]
 pub struct MetaItem {
+    /// As its add-on calls it. Library, progress and account go by this.
     pub id: String,
+    /// IMDb's, when an add-on with its own IDs also knows that one.
+    pub imdb: String,
     pub media_type: MediaType,
     pub name: String,
     pub description: String,
@@ -148,9 +151,20 @@ pub struct MetaItem {
 }
 
 impl MetaItem {
+    /// What other add-ons and services know the title by.
+    pub fn lookup_id(&self) -> &str {
+        if self.imdb.is_empty() { &self.id } else { &self.imdb }
+    }
+
+    /// Its own ID, unless only the IMDb one is stored (up to 0.14.7 that one was used).
+    pub fn stored_id(&self, has: impl Fn(&str) -> bool) -> &str {
+        if !has(&self.id) && has(self.lookup_id()) { self.lookup_id() } else { &self.id }
+    }
+
     pub fn empty() -> Self {
         Self {
             id: String::new(),
+            imdb: String::new(),
             media_type: MediaType::Movie,
             name: String::new(),
             description: String::new(),

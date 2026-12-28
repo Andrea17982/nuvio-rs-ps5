@@ -611,6 +611,25 @@ fn test_first_launch_and_progress() {
         st.record_progress(3_000_000, 3_000_000, true);
         assert!(st.progress.entries.is_empty());
     }
+    // An add-on with its own IDs that also names IMDb's.
+    {
+        let mut st = AppState::new();
+        st.now = 1_798_000_000;
+        let movie = st.metas.iter().position(|m| m.media_type == models::MediaType::Movie).unwrap();
+        (st.metas[movie].id, st.metas[movie].imdb) = ("kitsu:12".into(), "tt0000012".into());
+        st.select_detail(movie);
+        assert_eq!((st.title_ref().imdb(), st.title_ref().video.as_str()), (Some("tt0000012"), "tt0000012"));
+        assert!(!st.in_library() && st.resume_ms() == 0);
+        assert!(st.record_progress(600_000, 6_000_000, false));
+        assert_eq!((st.progress.entries[0].id.as_str(), st.resume_ms()), ("kitsu:12", 600_000));
+        // Stored by an older version: found, carried on, not doubled.
+        st.progress.entries[0].id = "tt0000012".into();
+        assert_eq!(st.resume_ms(), 600_000);
+        assert!(st.record_progress(900_000, 6_000_000, false));
+        assert_eq!((st.progress.entries.len(), st.progress.entries[0].id.as_str(), st.resume_ms()), (1, "tt0000012", 900_000));
+        st.library.add(share::SavedItem { id: "tt0000012".into(), kind: "movie".into(), ..Default::default() });
+        assert!(st.in_library());
+    }
     // Options on a Continue Watching card.
     use app::CwOption::*;
     st.now = 1_800_000_000;

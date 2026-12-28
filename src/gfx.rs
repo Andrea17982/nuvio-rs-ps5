@@ -896,8 +896,8 @@ fn first_working(images: &ImageStore, links: &[&str]) -> String {
 
 /// Poster for a card: the add-on's own, then MetaHub's for IMDb titles, then the backdrop.
 fn poster_key(images: &ImageStore, meta: &MetaItem) -> String {
-    let hub = if meta.id.starts_with("tt") {
-        format!("https://images.metahub.space/poster/small/{}/img.jpg", meta.id)
+    let hub = if meta.lookup_id().starts_with("tt") {
+        format!("https://images.metahub.space/poster/small/{}/img.jpg", meta.lookup_id())
     } else {
         String::new()
     };
@@ -905,8 +905,8 @@ fn poster_key(images: &ImageStore, meta: &MetaItem) -> String {
 }
 
 fn landscape_key(images: &ImageStore, meta: &MetaItem) -> String {
-    let hub = if meta.id.starts_with("tt") {
-        format!("https://images.metahub.space/background/medium/{}/img", meta.id)
+    let hub = if meta.lookup_id().starts_with("tt") {
+        format!("https://images.metahub.space/background/medium/{}/img", meta.lookup_id())
     } else {
         String::new()
     };

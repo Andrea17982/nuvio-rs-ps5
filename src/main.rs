@@ -440,10 +440,10 @@ fn detail_to_meta_update(state: &mut AppState, idx: usize, detail: &addons::Meta
             item.episodes = eps;
         }
     }
-    // Prefer the addon's IMDb id for built-in Usenet when present.
+    // Next to its own ID, never in its place: library and progress go by that one.
     if let Some(imdb) = &detail.imdb_id {
         if imdb.starts_with("tt") && !item.id.starts_with("tt") {
-            item.id = imdb.clone();
+            item.imdb = imdb.clone();
         }
     }
 }
@@ -635,7 +635,7 @@ fn request_trailer(state: &AppState, store: &AddonStore) {
         Some(m) if m.trailer.is_empty() && !m.id.is_empty() => m,
         _ => return,
     };
-    let (kind, id) = (m.media_type.api_str(), m.id.clone());
+    let (kind, own, id) = (m.media_type.api_str(), m.id.clone(), String::from(m.lookup_id()));
     let mut bases = addons::meta_sources(store, "", kind, &id);
     bases.retain(|b| *b != m.addon_base);
     bases.truncate(4);
@@ -646,7 +646,7 @@ fn request_trailer(state: &AppState, store: &AddonStore) {
     bg::cancel(Slot::Trailer);
     bg::submit(Slot::Trailer, 0, 0, true, Box::new(move || {
         let found = bases.iter().find_map(|b| addons::fetch_meta(b, kind, &id, 8, addons::DEFAULT_MAX_BYTES).and_then(|d| d.trailer_source));
-        Got::Trailer(format!("{}\u{1}{}", id, found.unwrap_or_default()))
+        Got::Trailer(format!("{}\u{1}{}", own, found.unwrap_or_default()))
     }));
 }
 
@@ -1170,7 +1170,8 @@ fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, s
         // Play was pressed before the episodes were there.
         state.go_to_resume_episode();
     }
-    let id_base = state.metas.get(idx).map(|m| m.id.clone()).unwrap_or_default();
+    let id_base = state.metas.get(idx).map(|m| String::from(m.lookup_id())).unwrap_or_default();
+    let own_id = state.metas.get(idx).map(|m| m.id.clone()).unwrap_or_default();
 
     let (episode_id, season, ep_num) = match state.metas.get(idx) {
         Some(m) if m.media_type == MediaType::Series => {
@@ -1208,7 +1209,16 @@ fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, s
             _ => Got::Failed,
         }));
     }
-    for mut src in addons::stream_sources(store, type_str, &req_id) {
+    let mut asks: Vec<(addons::StreamSource, String)> = addons::stream_sources(store, type_str, &req_id).into_iter().map(|s| (s, req_id.clone())).collect();
+    // The add-on that lists a film under its own ID is asked with that one.
+    if media_type != MediaType::Series && own_id != req_id {
+        for s in addons::stream_sources(store, type_str, &own_id) {
+            if !asks.iter().any(|(a, _)| a.base == s.base) {
+                asks.push((s, own_id.clone()));
+            }
+        }
+    }
+    for (mut src, ask_id) in asks {
         let plain = src.label.clone();
         let mut n = 2;
         while names.contains(&src.label) {
@@ -1216,7 +1226,7 @@ fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, s
             n += 1;
         }
         names.push(src.label.clone());
-        let (id, dcfg, order) = (req_id.clone(), dcfg.clone(), state.sort_order);
+        let (id, dcfg, order) = (ask_id, dcfg.clone(), state.sort_order);
         jobs.push(Box::new(move || {
             let list = match addons::fetch_streams(&src.base, type_str, &id, 20, addons::DEFAULT_MAX_BYTES) {
                 Some(l) => l,

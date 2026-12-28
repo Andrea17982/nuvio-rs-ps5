@@ -32,6 +32,7 @@ fn movie(
     }
     MetaItem {
         id: String::from(imdb_id),
+        imdb: String::new(),
         media_type: MediaType::Movie,
         name: String::from(title),
         description: String::from(desc),

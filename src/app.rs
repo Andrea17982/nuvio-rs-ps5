@@ -1418,9 +1418,13 @@ impl AppState {
         self.progress.find(id)
     }
 
+    fn watched_as<'a>(&self, m: &'a MetaItem) -> &'a str {
+        m.stored_id(|id| self.progress.find(id).is_some())
+    }
+
     /// Opens a series on the episode that was being watched.
     pub fn go_to_resume_episode(&mut self) {
-        let (s, e) = match self.current_detail_meta().and_then(|m| self.watch_entry(&m.id)) {
+        let (s, e) = match self.current_detail_meta().and_then(|m| self.watch_entry(self.watched_as(m))) {
             Some(w) if w.series => (w.season, w.episode),
             _ => return,
         };
@@ -1440,7 +1444,7 @@ impl AppState {
             return 0;
         }
         let (s, e) = self.current_episode().map_or((0, 0), |e| (e.season, e.episode));
-        self.current_detail_meta().map_or(0, |m| self.progress.resume_ms(&m.id, s, e))
+        self.current_detail_meta().map_or(0, |m| self.progress.resume_ms(self.watched_as(m), s, e))
     }
 
     /// The Continue Watching card with the focus.
@@ -1524,7 +1528,7 @@ impl AppState {
     // -- library and sharing ------------------------------------------------
 
     pub fn in_library(&self) -> bool {
-        self.current_detail_meta().map_or(false, |m| self.library.has(&m.id))
+        self.current_detail_meta().map_or(false, |m| self.library.has(m.stored_id(|id| self.library.has(id))))
     }
 
     fn toggle_library(&mut self) {
@@ -1533,8 +1537,8 @@ impl AppState {
             None => return,
         };
         let op = |what, item| Op { what, item, ..Op::default() };
-        if self.library.has(&m.id) {
-            if let Some(item) = self.library.remove(&m.id, self.share) {
+        if self.in_library() {
+            if let Some(item) = self.library.remove(m.stored_id(|id| self.library.has(id)), self.share) {
                 if self.share {
                     self.outbox.push(op(What::Unsave, item));
                 }
@@ -1702,7 +1706,7 @@ impl AppState {
     /// The people of the title on screen, with photos once they are here.
     pub fn cast_list(&self) -> Vec<Person> {
         match self.current_detail_meta() {
-            Some(m) if m.id == self.cast_id && !self.cast.is_empty() => self.cast.clone(),
+            Some(m) if m.lookup_id() == self.cast_id && !self.cast.is_empty() => self.cast.clone(),
             Some(m) => m.cast.iter().map(|n| Person { name: n.clone(), ..Person::default() }).collect(),
             None => Vec::new(),
         }
@@ -1715,8 +1719,8 @@ impl AppState {
         };
         let ep = self.current_episode();
         TitleRef {
-            id: m.id.clone(),
-            video: ep.map_or_else(|| m.id.clone(), |e| if e.id.is_empty() { format!("{}:{}:{}", m.id, e.season, e.episode) } else { e.id.clone() }),
+            id: String::from(m.lookup_id()),
+            video: ep.map_or_else(|| String::from(m.lookup_id()), |e| if e.id.is_empty() { format!("{}:{}:{}", m.lookup_id(), e.season, e.episode) } else { e.id.clone() }),
             series: m.media_type == MediaType::Series,
             season: ep.map_or(0, |e| e.season),
             episode: ep.map_or(0, |e| e.episode),
@@ -1742,7 +1746,7 @@ impl AppState {
         let series = m.media_type == MediaType::Series;
         let ep = self.current_episode();
         let entry = Entry {
-            id: m.id.clone(),
+            id: String::from(self.watched_as(m)),
             series,
             name: m.name.clone(),
             poster: m.poster.clone(),
