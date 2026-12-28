@@ -10,6 +10,7 @@
 - Arabic, Persian and Urdu text: subtitles, titles and add-ons, with joined letters from right to left.
 - Square deletes the last letter on every keyboard. Shift is now on L1.
 - Player: shows when the video ends, and no longer shows technical text. That is in the log.
+- Closing the app no longer switches a TV that runs at 120 Hz to 60 Hz first.
 - Refreshing the add-ons without internet no longer removes their catalogs and sources.
 - An add-on address with certain letters no longer freezes the app, and a password inside a link stays out of the log.
 
