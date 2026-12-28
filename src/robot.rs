@@ -1,6 +1,7 @@
 //! A controller without hands: presses buttons from a script, for tests.
 //!
-//! `/data/nuvio-rs/robot.txt` is read once at start and emptied. Words, split by
+//! `/data/nuvio-rs/robot.txt` is read at start and emptied. While a script runs, a
+//! new one put there takes its place within a second. Words, split by
 //! spaces: `U D L R X O S T L1 R1 L2 R2` press a button, `R*5` five times, `R:2000`
 //! holds it for 2 s, `w:500` waits, `pic:60000` waits for the first picture,
 //! `stop` leaves the player, `mark:name` writes the measurements to the log and
@@ -38,6 +39,7 @@ static mut PLAYING: bool = false;
 static mut TAKEN: bool = false;
 /// Sources that did not open since the last picture.
 static mut FAILED: usize = 0;
+static mut LOOKED: i64 = 0;
 
 fn parse(text: &str) -> Vec<Step> {
     let mut out = Vec::new();
@@ -113,6 +115,10 @@ pub fn finish() {
 
 /// Fills in the buttons. Returns a `mark` that has just been reached.
 pub unsafe fn pad(now: i64, pd: &mut io::PadData) -> Option<String> {
+    if ROBOT.is_some() && !TAKEN && now - LOOKED >= 1000 {
+        LOOKED = now;
+        load(now);
+    }
     let r = ROBOT.as_mut()?;
     let held = now - r.since;
     let done = match r.steps.get(r.at) {
