@@ -733,6 +733,8 @@ pub struct AppState {
     pub settings_start_last: bool,
     /// That source is being waited for; any button on the list ends it.
     pub auto_source: bool,
+    /// Opened by pressing a Continue Watching card: goes on right away.
+    pub from_card: bool,
     pub settings_prefer_dv: bool,
     pub settings_hdr: bool,
     /// Index in `HDR_PEAKS`.
@@ -912,6 +914,7 @@ impl AppState {
             settings_next_source: true,
             settings_start_last: false,
             auto_source: false,
+            from_card: false,
             settings_prefer_dv: false,
             settings_hdr: true,
             hdr_peak: 0,
@@ -1059,6 +1062,7 @@ impl AppState {
         }
         let idx = idx.min(self.metas.len() - 1);
         self.start_over = false;
+        self.from_card = false;
         self.trailer_open = false;
         self.detail_meta_idx = idx;
         self.previous_screen = match self.screen {
@@ -1109,6 +1113,18 @@ impl AppState {
             self.metas.get(self.detail_meta_idx).map(|m| m.name.as_str()).unwrap_or("title")
         );
         AppAction::LoadStreamsForDetail
+    }
+
+    /// The same from a Continue Watching card. The source used last starts by itself;
+    /// without one the list waits for a choice.
+    pub fn go_on(&mut self) -> AppAction {
+        let action = self.start_streams();
+        self.auto_source = self.from_card && self.has_last_source();
+        action
+    }
+
+    fn has_last_source(&self) -> bool {
+        self.current_detail_meta().map_or(false, |m| self.choices.find(&m.id).is_some())
     }
 
     /// Shows a complete list at once (previews and tests).
@@ -2240,7 +2256,7 @@ impl AppState {
             Screen::Detail => {
                 let action = self.handle_detail(key);
                 if action == AppAction::LoadStreamsForDetail && self.settings_start_last {
-                    self.auto_source = self.current_detail_meta().map_or(false, |m| self.choices.find(&m.id).is_some());
+                    self.auto_source = self.has_last_source();
                 }
                 action
             }
@@ -2476,7 +2492,11 @@ impl AppState {
             NavKey::Select if self.home_rows.is_empty() => {}
             NavKey::Select => {
                 let idx = self.current_home_meta_idx();
-                return self.select_detail(idx);
+                // An episode that is not out yet only has its page.
+                let go_on = self.focused_watching().map_or(false, |e| e.can_mark(self.now * 1000));
+                let action = self.select_detail(idx);
+                self.from_card = go_on;
+                return action;
             }
             NavKey::PrevPage | NavKey::NextPage => {
                 // Nuvio Modern home: L1/R1 jump rows like fast vertical paging.

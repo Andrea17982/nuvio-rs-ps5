@@ -638,6 +638,37 @@ fn test_first_launch_and_progress() {
     st.go_home();
     (st.home_row, st.home_col) = (0, 0);
     let id = st.focused_watching().unwrap().id.clone();
+    // Pressing the card goes on with the source used last, or shows the list.
+    {
+        let mut c = AppState::new();
+        c.now = st.now;
+        c.select_detail(movie);
+        c.record_progress(600_000, 6_000_000, false);
+        for known in [false, true] {
+            if known {
+                c.choices.set(choices::Choice { id: id.clone(), ..Default::default() });
+            }
+            c.go_home();
+            (c.home_row, c.home_col) = (0, 0);
+            assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
+            assert!(c.from_card && c.resume_ms() == 600_000);
+            assert_eq!(c.go_on(), AppAction::LoadStreamsForDetail);
+            assert_eq!(c.auto_source, known);
+            c.handle_key(NavKey::Down);
+            assert!(!c.auto_source);
+            c.handle_key(NavKey::Back);
+            assert!(c.screen == app::Screen::Detail);
+        }
+        c.select_detail(movie);
+        assert!(!c.from_card);
+        // Not out yet: only the page.
+        c.progress.entries[0] = progress::Entry { id: id.clone(), name: "x".into(), series: true, season: 1, episode: 2, seed: (1, 1), released: "2099-01-01".into(), ..Default::default() };
+        c.go_home();
+        (c.home_row, c.home_col) = (0, 0);
+        assert!(c.focused_watching().is_some());
+        c.handle_key(NavKey::Select);
+        assert!(!c.from_card);
+    }
     st.toggle_cw_menu();
     assert_eq!(st.cw_options(), vec![Details, StartOver, MarkWatched, Remove]);
     st.handle_key(NavKey::Down);

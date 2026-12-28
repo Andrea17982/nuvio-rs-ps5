@@ -16,6 +16,8 @@
 - Usenet: indexers on a port of their own work, and so do older RAR uploads with a comment inside.
 - Links with a user name and password, with spaces, or that lead on to another address now play. The password is only
   sent to the server it belongs to.
+- Pressing a title in Continue Watching goes on where you stopped, with the source used last. If that is gone, the list of
+  sources opens. Hold Cross for the page of the title.
 - After the newest episode, the next one is no longer started before it is out. Continue Watching shows when it airs.
 - Titles from add-ons with their own IDs (anime, for example) keep their place in the library and in Continue Watching.
 

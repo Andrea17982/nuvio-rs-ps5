@@ -1300,7 +1300,7 @@ fn handle_action(
             None
         }
         AppAction::LoadDetailMeta => {
-            if !state.start_over {
+            if !state.start_over && !state.from_card {
                 request_detail(state, store);
                 return None;
             }
@@ -2992,7 +2992,7 @@ fn run_interactive_ui(
                                 }
                                 // Sources load in the background, unless the episode list is missing.
                                 let opened = action == AppAction::LoadDetailMeta;
-                                let known = (opened && !state.start_over)
+                                let known = (opened && !state.start_over && !state.from_card)
                                     || action == AppAction::LoadStreamsForDetail
                                         && state.current_detail_meta().map_or(true, |m| m.media_type != MediaType::Series || !m.episodes.is_empty());
                                 let (playback, back) = if is_slow(&action) && !known {
@@ -3010,8 +3010,8 @@ fn run_interactive_ui(
                                 } else {
                                     (handle_action(fd, state, store, dcfg, acc, feeds, action), false)
                                 };
-                                if opened && !back && state.start_over {
-                                    next = Some(state.start_streams());
+                                if opened && !back && (state.start_over || state.from_card) {
+                                    next = Some(state.go_on());
                                     continue;
                                 }
                                 let (url, payload, mut screen) = match (playback, screen) {
@@ -3043,7 +3043,7 @@ fn run_interactive_ui(
                                     hdr: state.settings_hdr,
                                     hdr_peak: app::HDR_PEAKS[state.hdr_peak % app::HDR_PEAKS.len()],
                                     sub_lang: state.settings_sub_lang,
-                                    resume_ms: if robot::active() { 0 } else { file_from.unwrap_or_else(|| state.resume_ms()) },
+                                    resume_ms: if robot::active() && !state.from_card { 0 } else { file_from.unwrap_or_else(|| state.resume_ms()) },
                                     listed_mb,
                                     runtime_sec: if is_trailer { trailer::seconds() } else if file_from.is_some() { 0 } else { state.current_detail_meta().map_or(0, |m| runtime_secs(&m.runtime)) },
                                     keep: kept,
