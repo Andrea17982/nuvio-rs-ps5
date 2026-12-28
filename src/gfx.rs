@@ -4969,6 +4969,8 @@ pub struct PlayerOsd<'a> {
     pub sub_label: &'a str,
     /// Set while the picture is not moving because data is on its way.
     pub spinner: Option<u32>,
+    /// It has waited so long that Circle leaves the video.
+    pub stuck: bool,
     /// The bar shows a place that has not been jumped to yet.
     pub scrubbing: bool,
 }
@@ -5147,7 +5149,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             (&[Pad::DpadH], "Seek (hold: faster)"),
             (&[Pad::L1, Pad::R1], "60 s"),
             (&[Pad::Square], "Audio & Subtitles"),
-            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.spinner.is_some() { "Back" } else { "Hide" }),
+            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.stuck { "Back" } else { "Hide" }),
         ]);
     }
     if let Some(ms) = osd.spinner {

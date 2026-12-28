@@ -1872,6 +1872,8 @@ impl Hold {
 const PLAYER_SEEKING: c_int = 2;
 const PLAYER_STALLED: c_int = 4;
 const OSD_MS: i64 = 5000;
+/// Waiting for data this long: Circle leaves the video at once.
+const STUCK_MS: i64 = 2500;
 /// A still screen is drawn again this often. The system expects to hear from the
 /// graphics side of an app all the time, also when nothing moves.
 const STILL_MS: i64 = 500;
@@ -2437,7 +2439,7 @@ unsafe fn run_playback_loop(
             if pressed & ps5_io::BTN_CIRCLE != 0 {
                 if scrub.take().is_none() {
                     // First the controls go away, then the player. A stuck video is left at once.
-                    if !osd_was_on || wait_since != 0 {
+                    if !osd_was_on || wait_since != 0 && now - wait_since > STUCK_MS {
                         break;
                     }
                     bar.hide();
@@ -2613,6 +2615,7 @@ unsafe fn run_playback_loop(
                     audio_label: audio_label.as_str(),
                     sub_label: sub_label.as_str(),
                     spinner,
+                    stuck: waiting && now - wait_since > STUCK_MS,
                     scrubbing: scrub.is_some(),
                 });
                 if let Some(s) = skip_part.filter(|_| skip_shown) {

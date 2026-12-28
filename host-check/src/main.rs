@@ -1848,6 +1848,7 @@ fn render_previews() {
         audio_label: "TrueHD 7.1",
         sub_label: "English (ASS)",
         spinner: None,
+        stuck: false,
         scrubbing: false,
     };
     gfx::render_player_overlay(&mut fb, &osd);
