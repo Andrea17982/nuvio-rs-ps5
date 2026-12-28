@@ -127,7 +127,14 @@ int nzb_parse(const char *xml, size_t len, NzbDoc *doc) {
         }
         if (f->segment_count > 1) {
             qsort(f->segments, f->segment_count, sizeof(NzbSegment), cmp_seg);
+            size_t kept = 1;
+            for (size_t i = 1; i < f->segment_count; i++) { /* some are listed twice */
+                if (f->segments[i].number == f->segments[kept - 1].number) f->approx_total_bytes -= f->segments[i].bytes;
+                else f->segments[kept++] = f->segments[i];
+            }
+            f->segment_count = kept;
         }
+        f->gap = f->segment_count > 0 && f->segments[f->segment_count - 1].number != (int)f->segment_count;
         doc->file_count++;
         p = fclose_tag + 7;
     }
@@ -193,7 +200,8 @@ static int part_number(const char *name, size_t *base_len) {
     return -1;
 }
 
-size_t nzb_split_set(const NzbDoc *doc, const NzbFile **out, size_t cap) {
+size_t nzb_split_set(const NzbDoc *doc, const NzbFile **out, size_t cap, int *gap) {
+    *gap = 0;
     uint64_t best = 0, video = 0;
     const NzbFile *lead = NULL;
     size_t lead_len = 0;
@@ -224,7 +232,11 @@ size_t nzb_split_set(const NzbDoc *doc, const NzbFile **out, size_t cap) {
         for (size_t j = 0; j < count; j++) {
             size_t jl = 0;
             int jn = part_number(out[j]->filename, &jl);
-            if (jn == num) { dup = 1; break; }
+            if (jn == num) { /* posted twice */
+                if (out[j]->gap && !f->gap) out[j] = f;
+                dup = 1;
+                break;
+            }
             if (jn > num) { at = j; break; }
         }
         if (dup) continue;
@@ -233,6 +245,10 @@ size_t nzb_split_set(const NzbDoc *doc, const NzbFile **out, size_t cap) {
         out[at] = f;
         count++;
     }
+    size_t l = 0;
+    int first = count ? part_number(out[0]->filename, &l) : 0, last = count ? part_number(out[count - 1]->filename, &l) : 0;
+    const char *ext = count ? out[count - 1]->filename + l : "";
+    if (ext[0] == '.' && ext[1] >= '0' && ext[1] <= '9') *gap = first > 1 || last - first + 1 != (int)count;
     return count;
 }
 

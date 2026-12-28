@@ -47,7 +47,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.6.7"
+#define UN_VERSION      "0.6.8"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -452,8 +452,11 @@ static ssize_t unconn_recv_some(void *ctx, void *buf, size_t len) {
 }
 
 /* ---------- In-memory NZB registry + 32-segment LRU cache ---------- */
+/* Counted: the list holds one, and so does every request that reads from it. It is
+ * freed with the last one, also when it was taken off the list long before. */
 typedef struct {
-    int used;
+    int refs;
+    uint64_t last_use;
     char id[32];
     char token[24];
     NzbDoc doc;
@@ -475,9 +478,62 @@ typedef struct Volume {
 #define UN_MAX_FOUND 64
 #define VOL_SEG(v, s) ((size_t)(v) * 1000000u + (size_t)(s))
 
-static ActiveNzb g_nzbs[UN_MAX_NZBS];
+static ActiveNzb *g_nzbs[UN_MAX_NZBS];
 static uint32_t g_next_id = 1;
+static uint64_t g_nzb_clock = 0;
 static pthread_mutex_t g_nzb_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* With g_nzb_mu held. */
+static void nzb_unref(ActiveNzb *n) {
+    if (--n->refs > 0) return;
+    nzb_free(&n->doc);
+    free(n->vols);
+    free(n);
+}
+
+/* Takes over `doc`. The place of the one unused for longest is taken, and of one
+ * that is being read only when all are. */
+static int nzb_add(NzbDoc *doc, const NzbFile *vf, const char *token, char *id, size_t id_sz) {
+    ActiveNzb *n = (ActiveNzb *)calloc(1, sizeof(*n));
+    if (!n) { nzb_free(doc); return -1; }
+    n->refs = 1;
+    n->doc = *doc;
+    n->video = vf;
+    n->total_size_est = vf->approx_total_bytes;
+    snprintf(n->token, sizeof(n->token), "%s", token);
+    pthread_mutex_lock(&g_nzb_mu);
+    int at = 0;
+    for (int i = 0; i < UN_MAX_NZBS; i++) {
+        const ActiveNzb *a = g_nzbs[i], *b = g_nzbs[at];
+        if (!a) { at = i; break; }
+        if ((a->refs > 1) != (b->refs > 1) ? b->refs > 1 : a->last_use < b->last_use) at = i;
+    }
+    if (g_nzbs[at]) nzb_unref(g_nzbs[at]);
+    g_nzbs[at] = n;
+    n->last_use = ++g_nzb_clock;
+    snprintf(n->id, sizeof(n->id), "%u", g_next_id++);
+    snprintf(id, id_sz, "%s", n->id);
+    pthread_mutex_unlock(&g_nzb_mu);
+    return 0;
+}
+
+/* Has to be given back with nzb_put. */
+static ActiveNzb *nzb_get(const char *id) {
+    ActiveNzb *n = NULL;
+    pthread_mutex_lock(&g_nzb_mu);
+    for (int i = 0; i < UN_MAX_NZBS && !n; i++)
+        if (g_nzbs[i] && strcmp(g_nzbs[i]->id, id) == 0) n = g_nzbs[i];
+    if (n) { n->refs++; n->last_use = ++g_nzb_clock; }
+    pthread_mutex_unlock(&g_nzb_mu);
+    return n;
+}
+
+static void nzb_put(ActiveNzb *n) {
+    pthread_mutex_lock(&g_nzb_mu);
+    n->last_use = ++g_nzb_clock;
+    nzb_unref(n);
+    pthread_mutex_unlock(&g_nzb_mu);
+}
 
 typedef struct {
     int valid;
@@ -910,6 +966,14 @@ static int volumes_prepare(const char *id, Volume *vols, size_t n, GrowBuf *wb, 
     un_log("split set ready: parts=%zu rar=%d entry='%s' size=%llu", n, (int)first.version, first.filename,
            (unsigned long long)*total);
     return 0;
+}
+
+/* 0 when the list names every segment the video needs from this part. */
+static int volume_whole(const Volume *v, uint64_t seg_sz) {
+    if (!v->file->gap && (v->len == 0 || (v->off + v->len - 1) / seg_sz < v->file->segment_count)) return 0;
+    un_log("segments are not listed: '%s' has %zu, last number %d", v->file->filename, v->file->segment_count,
+           v->file->segments[v->file->segment_count - 1].number);
+    return -430;
 }
 
 /* Many posts have scrambled names, so the parts are recognised by what is in them.
@@ -1354,6 +1418,209 @@ static int header_is_local(const char *hdr, const char *name) {
     return 1; /* not sent */
 }
 
+/* Sends the video, or the asked part of it. The caller holds `n` and closes `cfd`. */
+static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb *n) {
+    const NzbFile *vf = n->video;
+    const char *id_copy = n->id;
+    pthread_mutex_lock(&g_nzb_mu);
+    uint64_t seg_sz = n->seg_size_est;
+    uint64_t total_sz = n->total_size_est;
+    uint64_t payload_off = n->payload_offset;
+    Volume *vols = n->vols;
+    size_t nvols = n->nvols;
+    pthread_mutex_unlock(&g_nzb_mu);
+
+    GrowBuf wb = {0};
+
+    if (seg_sz == 0) {
+        const NzbFile **set = (const NzbFile **)calloc(UN_MAX_VOLS, sizeof(*set));
+        int gap = 0;
+        size_t cnt = set ? nzb_split_set(&n->doc, set, UN_MAX_VOLS, &gap) : 0;
+        if (gap) {
+            un_log("split set: a part is not in the list");
+            free(set);
+            send_json(cfd, 502, "Bad Gateway", "{\"error\":\"missing\"}");
+            return;
+        }
+        if (set && cnt < 2) {
+            int hs = hidden_set(id_copy, &n->doc, vf, set, UN_MAX_VOLS, &wb);
+            if (hs < 0) {
+                free(set);
+                free(wb.data);
+                send_json(cfd, hs == -20 ? 415 : 502, hs == -20 ? "Unsupported Media Type" : "Bad Gateway", hs == -20 ? "{\"error\":\"packed\"}"
+                    : hs == -430 || hs == -423 || hs == -420 || hs == -451 ? "{\"error\":\"missing\"}" : "{\"error\":\"unreadable\"}");
+                return;
+            }
+            cnt = (size_t)hs;
+        }
+        Volume *v = cnt > 1 ? (Volume *)calloc(cnt, sizeof(*v)) : NULL;
+        if (v) {
+            for (size_t i = 0; i < cnt; i++) v[i].file = set[i];
+            size_t sz = 0;
+            uint64_t tot = 0;
+            int rc = volumes_prepare(id_copy, v, cnt, &wb, &sz, &tot);
+            for (size_t i = 0; i < cnt && rc == 0; i++) rc = volume_whole(&v[i], sz);
+            if (rc != 0) {
+                free(v);
+                free(set);
+                free(wb.data);
+                send_json(cfd, rc == -20 ? 415 : 502, rc == -20 ? "Unsupported Media Type" : "Bad Gateway", rc == -20 ? "{\"error\":\"packed\"}"
+                    : rc == -430 || rc == -423 || rc == -420 || rc == -451 ? "{\"error\":\"missing\"}" : "{\"error\":\"unreadable\"}");
+                return;
+            }
+            seg_sz = sz;
+            total_sz = tot;
+            payload_off = 0;
+            pthread_mutex_lock(&g_nzb_mu);
+            if (n->vols) { free(v); vols = n->vols; } /* another request was first */
+            else { n->vols = vols = v; n->nvols = cnt; }
+            nvols = cnt;
+            n->seg_size_est = seg_sz;
+            n->total_size_est = total_sz;
+            n->payload_offset = 0;
+            pthread_mutex_unlock(&g_nzb_mu);
+        }
+        free(set);
+    }
+
+    /* Probe seg 0 once to learn exact decoded segment size, magic, & RAR store unwrap */
+    if (seg_sz == 0) {
+        size_t got = 0;
+        YencState y;
+        memset(&y, 0, sizeof(y));
+        int rc = get_seg_copy(id_copy, 0, vf->segments[0].msgid, vf->segments[0].bytes, &wb, &got, &y);
+        if (rc != 0 || got == 0) {
+            un_log("seg0 failed id=%s rc=%d num0=%d segs=%zu seg0_bytes=%llu files=%zu file='%s'",
+                   id_copy, rc, vf->segments[0].number, vf->segment_count,
+                   (unsigned long long)vf->segments[0].bytes, n->doc.file_count, vf->filename);
+            for (size_t fi = 0; fi < n->doc.file_count && fi < 12; fi++) {
+                un_log("  file %zu segs=%zu bytes=%llu '%s'", fi, n->doc.files[fi].segment_count,
+                       (unsigned long long)n->doc.files[fi].approx_total_bytes, n->doc.files[fi].filename);
+            }
+            free(wb.data);
+            send_json(cfd, 502, "Bad Gateway", rc == -430 || rc == -423 || rc == -420 || rc == -451
+                ? "{\"error\":\"missing\"}" : "{\"error\":\"unreadable\"}");
+            return;
+        }
+        const uint8_t *work = wb.data;
+        if (got > 8 && (memcmp(work, "7z\xBC\xAF", 4) == 0 || memcmp(work, "PAR2", 4) == 0 || memcmp(work, "PK\x03\x04", 4) == 0)) {
+            un_log("packed file cannot be streamed: '%s'", vf->filename);
+            free(wb.data);
+            send_json(cfd, 415, "Unsupported Media Type", "{\"error\":\"packed\"}");
+            return;
+        }
+        seg_sz = got;
+        total_sz = y.total_size > 0 ? y.total_size : (uint64_t)got * vf->segment_count;
+        payload_off = 0;
+        un_log("seg0 id=%s num0=%d num1=%d numN=%d file='%s' files=%zu segs=%zu seg0_got=%zu y_total=%llu pbegin=%llu pend=%llu pcrc_ok=%d magic=%02X%02X%02X%02X%02X%02X%02X%02X",
+               id_copy,
+               vf->segments[0].number,
+               vf->segment_count > 1 ? vf->segments[1].number : -1,
+               vf->segments[vf->segment_count - 1].number,
+               vf->filename, n->doc.file_count, vf->segment_count, got,
+               (unsigned long long)y.total_size,
+               (unsigned long long)y.part_begin, (unsigned long long)y.part_end,
+               y.has_pcrc32 ? (y.running_crc == y.expected_pcrc32) : -1,
+               got>0?work[0]:0, got>1?work[1]:0, got>2?work[2]:0, got>3?work[3]:0,
+               got>4?work[4]:0, got>5?work[5]:0, got>6?work[6]:0, got>7?work[7]:0);
+
+        RarEntry re;
+        if (rar_detect(work, got) != RAR_VER_NONE && rar_parse_first_file(work, got, &re) == 0) {
+            un_log("RAR%d entry='%s' store=%d enc=%d split_after=%d off=%llu unp=%llu",
+                   (int)re.version, re.filename, re.is_store, re.is_encrypted,
+                   re.split_after, (unsigned long long)re.data_offset, (unsigned long long)re.unpack_size);
+            if (re.is_store && !re.is_encrypted && re.data_offset < total_sz) {
+                payload_off = re.data_offset;
+                if (!re.split_after && re.unpack_size > 0 && re.unpack_size <= total_sz - payload_off) {
+                    total_sz = re.unpack_size;
+                } else {
+                    total_sz -= payload_off;
+                }
+            }
+        }
+        Volume all = { vf, payload_off, total_sz };
+        if (volume_whole(&all, seg_sz) != 0) {
+            free(wb.data);
+            send_json(cfd, 502, "Bad Gateway", "{\"error\":\"missing\"}");
+            return;
+        }
+        pthread_mutex_lock(&g_nzb_mu);
+        n->seg_size_est = seg_sz;
+        n->total_size_est = total_sz;
+        n->payload_offset = payload_off;
+        pthread_mutex_unlock(&g_nzb_mu);
+    }
+
+    int64_t r_start = 0, r_end = (int64_t)total_sz - 1;
+    int is_partial = 0;
+    const char *rp = find_ci(hdr, "Range:");
+    if (rp) {
+        const char *eq = find_ci(rp, "bytes=");
+        if (eq) {
+            eq += 6;
+            const char *dash = strchr(eq, '-');
+            if (dash) {
+                is_partial = 1;
+                r_start = strtoll(eq, NULL, 10);
+                if (dash[1] >= '0' && dash[1] <= '9') r_end = strtoll(dash + 1, NULL, 10);
+            }
+        }
+    }
+    if (r_end >= (int64_t)total_sz) r_end = (int64_t)total_sz - 1;
+    int64_t clen = r_end - r_start + 1;
+
+    char resp[512];
+    int rn = is_partial
+        ? snprintf(resp, sizeof(resp),
+            "HTTP/1.1 206 Partial Content\r\n"
+            "Content-Type: video/x-matroska\r\n"
+            "Accept-Ranges: bytes\r\n"
+            "Content-Range: bytes %lld-%lld/%lld\r\n"
+            "Content-Length: %lld\r\nConnection: close\r\n\r\n",
+            (long long)r_start, (long long)r_end, (long long)total_sz, (long long)clen)
+        : snprintf(resp, sizeof(resp),
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: video/x-matroska\r\n"
+            "Accept-Ranges: bytes\r\n"
+            "Content-Length: %lld\r\nConnection: close\r\n\r\n",
+            (long long)clen);
+    if (send_all_fd(cfd, resp, (size_t)rn) != 0 || strcmp(method, "HEAD") == 0) {
+        free(wb.data);
+        return;
+    }
+
+    Volume single = { vf, payload_off, total_sz };
+    if (!vols) { vols = &single; nvols = 1; }
+    int64_t pos = r_start;
+    size_t vi = 0;
+    uint64_t vbase = 0; /* position of part vi in the video */
+    while (pos <= r_end && !g_stop) {
+        while (vi < nvols && (uint64_t)pos >= vbase + vols[vi].len) vbase += vols[vi++].len;
+        if (vi >= nvols) break;
+        const NzbFile *file = vols[vi].file;
+        uint64_t in_vol = (uint64_t)pos - vbase;
+        uint64_t raw_pos = in_vol + vols[vi].off;
+        size_t si = (size_t)(raw_pos / seg_sz);
+        size_t soff = (size_t)(raw_pos % seg_sz);
+        if (si >= file->segment_count) break;
+        size_t slen = 0;
+        schedule_seg_prefetch(id_copy, vols, nvols, vi, si);
+        if (get_seg_copy(id_copy, VOL_SEG(vi, si), file->segments[si].msgid, file->segments[si].bytes, &wb, &slen, NULL) != 0 || soff >= slen) {
+            un_log("stream part %zu seg %zu fetch failed", vi, si);
+            break;
+        }
+        if ((uint64_t)(slen - soff) > vols[vi].len - in_vol) slen = soff + (size_t)(vols[vi].len - in_vol);
+        size_t avail = slen - soff;
+        int64_t rem = r_end - pos + 1;
+        size_t to_send = (int64_t)avail < rem ? avail : (size_t)rem;
+        if (send_all_fd(cfd, wb.data + soff, to_send) != 0) break;
+        pos += (int64_t)to_send;
+        pthread_mutex_lock(&g_stat_mu); g_bytes_served += to_send; pthread_mutex_unlock(&g_stat_mu);
+    }
+
+    free(wb.data);
+}
+
 static void *handle_client(void *arg) {
     int cfd = *(int *)arg;
     free(arg);
@@ -1562,8 +1829,9 @@ static void *handle_client(void *arg) {
         char cached_id[32] = {0};
         pthread_mutex_lock(&g_nzb_mu);
         for (int i = 0; i < UN_MAX_NZBS; i++) {
-            if (g_nzbs[i].used && g_nzbs[i].token[0] && strcmp(g_nzbs[i].token, tok) == 0) {
-                snprintf(cached_id, sizeof(cached_id), "%s", g_nzbs[i].id);
+            if (g_nzbs[i] && g_nzbs[i]->token[0] && strcmp(g_nzbs[i]->token, tok) == 0) {
+                snprintf(cached_id, sizeof(cached_id), "%s", g_nzbs[i]->id);
+                g_nzbs[i]->last_use = ++g_nzb_clock;
                 break;
             }
         }
@@ -1619,21 +1887,11 @@ static void *handle_client(void *arg) {
             return NULL;
         }
         char nid[32];
-        pthread_mutex_lock(&g_nzb_mu);
-        int slot = (int)((g_next_id - 1) % UN_MAX_NZBS);
-        if (g_nzbs[slot].used) { nzb_free(&g_nzbs[slot].doc); free(g_nzbs[slot].vols); }
-        g_nzbs[slot].vols = NULL;
-        g_nzbs[slot].nvols = 0;
-        g_nzbs[slot].used = 1;
-        snprintf(g_nzbs[slot].id, sizeof(g_nzbs[slot].id), "%u", g_next_id++);
-        snprintf(g_nzbs[slot].token, sizeof(g_nzbs[slot].token), "%s", tok);
-        g_nzbs[slot].doc = doc;
-        g_nzbs[slot].video = vf;
-        g_nzbs[slot].seg_size_est = 0;
-        g_nzbs[slot].payload_offset = 0;
-        g_nzbs[slot].total_size_est = vf->approx_total_bytes;
-        snprintf(nid, sizeof(nid), "%s", g_nzbs[slot].id);
-        pthread_mutex_unlock(&g_nzb_mu);
+        if (nzb_add(&doc, vf, tok, nid, sizeof(nid)) != 0) {
+            send_json(cfd, 503, "Service Unavailable", "{\"error\":\"out of memory\"}");
+            close(cfd);
+            return NULL;
+        }
 
         char redir[256];
         int rn = snprintf(redir, sizeof(redir),
@@ -1729,22 +1987,14 @@ static void *handle_client(void *arg) {
             return NULL;
         }
 
-        pthread_mutex_lock(&g_nzb_mu);
-        int idx = (int)((g_next_id - 1) % UN_MAX_NZBS);
-        if (g_nzbs[idx].used) { nzb_free(&g_nzbs[idx].doc); free(g_nzbs[idx].vols); }
-        g_nzbs[idx].vols = NULL;
-        g_nzbs[idx].nvols = 0;
-        g_nzbs[idx].used = 1;
-        snprintf(g_nzbs[idx].id, sizeof(g_nzbs[idx].id), "%u", g_next_id++);
-        g_nzbs[idx].doc = doc;
-        g_nzbs[idx].video = vf;
-        g_nzbs[idx].seg_size_est = 0;
-        g_nzbs[idx].total_size_est = vf->approx_total_bytes;
         char id_copy[32], fn_copy[256];
-        snprintf(id_copy, sizeof(id_copy), "%s", g_nzbs[idx].id);
         snprintf(fn_copy, sizeof(fn_copy), "%s", vf->filename);
         size_t scount = vf->segment_count;
-        pthread_mutex_unlock(&g_nzb_mu);
+        if (nzb_add(&doc, vf, "", id_copy, sizeof(id_copy)) != 0) {
+            send_json(cfd, 503, "Service Unavailable", "{\"error\":\"out of memory\"}");
+            close(cfd);
+            return NULL;
+        }
 
         char json[640];
         snprintf(json, sizeof(json),
@@ -1758,210 +2008,14 @@ static void *handle_client(void *arg) {
 
     if (strncmp(target, "/stream/", 8) == 0 &&
         (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0)) {
-        const char *id = target + 8;
         pthread_mutex_lock(&g_stat_mu); g_requests++; pthread_mutex_unlock(&g_stat_mu);
-
-        pthread_mutex_lock(&g_nzb_mu);
-        ActiveNzb *n = NULL;
-        for (int i = 0; i < UN_MAX_NZBS; i++) {
-            if (g_nzbs[i].used && strcmp(g_nzbs[i].id, id) == 0) { n = &g_nzbs[i]; break; }
-        }
-        if (!n || !n->video) {
-            pthread_mutex_unlock(&g_nzb_mu);
+        ActiveNzb *n = nzb_get(target + 8);
+        if (n) {
+            serve_stream(cfd, method, hdr, n);
+            nzb_put(n);
+        } else {
             send_json(cfd, 404, "Not Found", "{\"error\":\"nzb id not found\"}");
-            close(cfd);
-            return NULL;
         }
-        const NzbFile *vf = n->video;
-        char id_copy[32];
-        snprintf(id_copy, sizeof(id_copy), "%s", n->id);
-        uint64_t seg_sz = n->seg_size_est;
-        uint64_t total_sz = n->total_size_est;
-        uint64_t payload_off = n->payload_offset;
-        Volume *vols = n->vols;
-        size_t nvols = n->nvols;
-        pthread_mutex_unlock(&g_nzb_mu);
-
-        GrowBuf wb = {0};
-
-        if (seg_sz == 0) {
-            const NzbFile **set = (const NzbFile **)calloc(UN_MAX_VOLS, sizeof(*set));
-            size_t cnt = set ? nzb_split_set(&n->doc, set, UN_MAX_VOLS) : 0;
-            if (set && cnt < 2) {
-                int hs = hidden_set(id_copy, &n->doc, vf, set, UN_MAX_VOLS, &wb);
-                if (hs < 0) {
-                    free(set);
-                    free(wb.data);
-                    send_json(cfd, hs == -20 ? 415 : 502, hs == -20 ? "Unsupported Media Type" : "Bad Gateway", hs == -20 ? "{\"error\":\"packed\"}"
-                        : hs == -430 || hs == -423 || hs == -420 || hs == -451 ? "{\"error\":\"missing\"}" : "{\"error\":\"unreadable\"}");
-                    close(cfd);
-                    return NULL;
-                }
-                cnt = (size_t)hs;
-            }
-            Volume *v = cnt > 1 ? (Volume *)calloc(cnt, sizeof(*v)) : NULL;
-            if (v) {
-                for (size_t i = 0; i < cnt; i++) v[i].file = set[i];
-                size_t sz = 0;
-                uint64_t tot = 0;
-                int rc = volumes_prepare(id_copy, v, cnt, &wb, &sz, &tot);
-                if (rc != 0) {
-                    free(v);
-                    free(set);
-                    free(wb.data);
-                    send_json(cfd, rc == -20 ? 415 : 502, rc == -20 ? "Unsupported Media Type" : "Bad Gateway", rc == -20 ? "{\"error\":\"packed\"}"
-                        : rc == -430 || rc == -423 || rc == -420 || rc == -451 ? "{\"error\":\"missing\"}" : "{\"error\":\"unreadable\"}");
-                    close(cfd);
-                    return NULL;
-                }
-                seg_sz = sz;
-                total_sz = tot;
-                payload_off = 0;
-                pthread_mutex_lock(&g_nzb_mu);
-                if (n->vols) { free(v); vols = n->vols; } /* another request was first */
-                else { n->vols = vols = v; n->nvols = cnt; }
-                nvols = cnt;
-                n->seg_size_est = seg_sz;
-                n->total_size_est = total_sz;
-                n->payload_offset = 0;
-                pthread_mutex_unlock(&g_nzb_mu);
-            }
-            free(set);
-        }
-
-        /* Probe seg 0 once to learn exact decoded segment size, magic, & RAR store unwrap */
-        if (seg_sz == 0) {
-            size_t got = 0;
-            YencState y;
-            memset(&y, 0, sizeof(y));
-            int rc = get_seg_copy(id_copy, 0, vf->segments[0].msgid, vf->segments[0].bytes, &wb, &got, &y);
-            if (rc != 0 || got == 0) {
-                un_log("seg0 failed id=%s rc=%d num0=%d segs=%zu seg0_bytes=%llu files=%zu file='%s'",
-                       id_copy, rc, vf->segments[0].number, vf->segment_count,
-                       (unsigned long long)vf->segments[0].bytes, n->doc.file_count, vf->filename);
-                for (size_t fi = 0; fi < n->doc.file_count && fi < 12; fi++) {
-                    un_log("  file %zu segs=%zu bytes=%llu '%s'", fi, n->doc.files[fi].segment_count,
-                           (unsigned long long)n->doc.files[fi].approx_total_bytes, n->doc.files[fi].filename);
-                }
-                free(wb.data);
-                send_json(cfd, 502, "Bad Gateway", rc == -430 || rc == -423 || rc == -420 || rc == -451
-                    ? "{\"error\":\"missing\"}" : "{\"error\":\"unreadable\"}");
-                close(cfd);
-                return NULL;
-            }
-            const uint8_t *work = wb.data;
-            if (got > 8 && (memcmp(work, "7z\xBC\xAF", 4) == 0 || memcmp(work, "PAR2", 4) == 0 || memcmp(work, "PK\x03\x04", 4) == 0)) {
-                un_log("packed file cannot be streamed: '%s'", vf->filename);
-                free(wb.data);
-                send_json(cfd, 415, "Unsupported Media Type", "{\"error\":\"packed\"}");
-                close(cfd);
-                return NULL;
-            }
-            seg_sz = got;
-            total_sz = y.total_size > 0 ? y.total_size : (uint64_t)got * vf->segment_count;
-            payload_off = 0;
-            un_log("seg0 id=%s num0=%d num1=%d numN=%d file='%s' files=%zu segs=%zu seg0_got=%zu y_total=%llu pbegin=%llu pend=%llu pcrc_ok=%d magic=%02X%02X%02X%02X%02X%02X%02X%02X",
-                   id_copy,
-                   vf->segments[0].number,
-                   vf->segment_count > 1 ? vf->segments[1].number : -1,
-                   vf->segments[vf->segment_count - 1].number,
-                   vf->filename, n->doc.file_count, vf->segment_count, got,
-                   (unsigned long long)y.total_size,
-                   (unsigned long long)y.part_begin, (unsigned long long)y.part_end,
-                   y.has_pcrc32 ? (y.running_crc == y.expected_pcrc32) : -1,
-                   got>0?work[0]:0, got>1?work[1]:0, got>2?work[2]:0, got>3?work[3]:0,
-                   got>4?work[4]:0, got>5?work[5]:0, got>6?work[6]:0, got>7?work[7]:0);
-
-            RarEntry re;
-            if (rar_detect(work, got) != RAR_VER_NONE && rar_parse_first_file(work, got, &re) == 0) {
-                un_log("RAR%d entry='%s' store=%d enc=%d split_after=%d off=%llu unp=%llu",
-                       (int)re.version, re.filename, re.is_store, re.is_encrypted,
-                       re.split_after, (unsigned long long)re.data_offset, (unsigned long long)re.unpack_size);
-                if (re.is_store && !re.is_encrypted && re.data_offset < total_sz) {
-                    payload_off = re.data_offset;
-                    if (!re.split_after && re.unpack_size > 0 && re.unpack_size <= total_sz - payload_off) {
-                        total_sz = re.unpack_size;
-                    } else {
-                        total_sz -= payload_off;
-                    }
-                }
-            }
-            pthread_mutex_lock(&g_nzb_mu);
-            n->seg_size_est = seg_sz;
-            n->total_size_est = total_sz;
-            n->payload_offset = payload_off;
-            pthread_mutex_unlock(&g_nzb_mu);
-        }
-
-        int64_t r_start = 0, r_end = (int64_t)total_sz - 1;
-        int is_partial = 0;
-        const char *rp = find_ci(hdr, "Range:");
-        if (rp) {
-            const char *eq = find_ci(rp, "bytes=");
-            if (eq) {
-                eq += 6;
-                const char *dash = strchr(eq, '-');
-                if (dash) {
-                    is_partial = 1;
-                    r_start = strtoll(eq, NULL, 10);
-                    if (dash[1] >= '0' && dash[1] <= '9') r_end = strtoll(dash + 1, NULL, 10);
-                }
-            }
-        }
-        if (r_end >= (int64_t)total_sz) r_end = (int64_t)total_sz - 1;
-        int64_t clen = r_end - r_start + 1;
-
-        char resp[512];
-        int rn = is_partial
-            ? snprintf(resp, sizeof(resp),
-                "HTTP/1.1 206 Partial Content\r\n"
-                "Content-Type: video/x-matroska\r\n"
-                "Accept-Ranges: bytes\r\n"
-                "Content-Range: bytes %lld-%lld/%lld\r\n"
-                "Content-Length: %lld\r\nConnection: close\r\n\r\n",
-                (long long)r_start, (long long)r_end, (long long)total_sz, (long long)clen)
-            : snprintf(resp, sizeof(resp),
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: video/x-matroska\r\n"
-                "Accept-Ranges: bytes\r\n"
-                "Content-Length: %lld\r\nConnection: close\r\n\r\n",
-                (long long)clen);
-        if (send_all_fd(cfd, resp, (size_t)rn) != 0 || strcmp(method, "HEAD") == 0) {
-            free(wb.data);
-            close(cfd);
-            return NULL;
-        }
-
-        Volume single = { vf, payload_off, total_sz };
-        if (!vols) { vols = &single; nvols = 1; }
-        int64_t pos = r_start;
-        size_t vi = 0;
-        uint64_t vbase = 0; /* position of part vi in the video */
-        while (pos <= r_end && !g_stop) {
-            while (vi < nvols && (uint64_t)pos >= vbase + vols[vi].len) vbase += vols[vi++].len;
-            if (vi >= nvols) break;
-            const NzbFile *file = vols[vi].file;
-            uint64_t in_vol = (uint64_t)pos - vbase;
-            uint64_t raw_pos = in_vol + vols[vi].off;
-            size_t si = (size_t)(raw_pos / seg_sz);
-            size_t soff = (size_t)(raw_pos % seg_sz);
-            if (si >= file->segment_count) break;
-            size_t slen = 0;
-            schedule_seg_prefetch(id_copy, vols, nvols, vi, si);
-            if (get_seg_copy(id_copy, VOL_SEG(vi, si), file->segments[si].msgid, file->segments[si].bytes, &wb, &slen, NULL) != 0 || soff >= slen) {
-                un_log("stream part %zu seg %zu fetch failed", vi, si);
-                break;
-            }
-            if ((uint64_t)(slen - soff) > vols[vi].len - in_vol) slen = soff + (size_t)(vols[vi].len - in_vol);
-            size_t avail = slen - soff;
-            int64_t rem = r_end - pos + 1;
-            size_t to_send = (int64_t)avail < rem ? avail : (size_t)rem;
-            if (send_all_fd(cfd, wb.data + soff, to_send) != 0) break;
-            pos += (int64_t)to_send;
-            pthread_mutex_lock(&g_stat_mu); g_bytes_served += to_send; pthread_mutex_unlock(&g_stat_mu);
-        }
-
-        free(wb.data);
         close(cfd);
         return NULL;
     }

@@ -14,6 +14,8 @@ import zlib
 
 random.seed(5)
 ART = {}
+GO = threading.Event() # cleared: the news server keeps everybody waiting
+GO.set()
 
 
 def vint(n):
@@ -57,11 +59,12 @@ def rar4(data, size):
     return out
 
 
-def post(files, seg=20000):
+def post(files, seg=20000, edit=None):
     x = "<nzb>"
     for name, data in files:
         x += '<file subject="&quot;%s&quot; yEnc (1/9)"><segments>' % name
         n = -(-len(data) // seg)
+        lines = []
         for i in range(n):
             d = data[i * seg:(i + 1) * seg]
             mid = "%032x@t" % random.getrandbits(128)
@@ -72,8 +75,8 @@ def post(files, seg=20000):
                     e += bytes([61, (c + 64) & 255]) if c in (0, 10, 13, 61, 46) else bytes([c])
                 e += b"\r\n"
             ART[mid] = b"=ybegin part=%d total=%d line=128 size=%d name=x\r\n=ypart begin=%d end=%d\r\n" % (i + 1, n, len(data), i * seg + 1, i * seg + len(d)) + e + b"=yend size=%d part=%d pcrc32=%08x\r\n" % (len(d), i + 1, zlib.crc32(d))
-            x += '<segment bytes="%d" number="%d">%s</segment>' % (len(d), i + 1, mid)
-        x += "</segments></file>"
+            lines.append('<segment bytes="%d" number="%d">%s</segment>' % (len(d), i + 1, mid))
+        x += "".join(edit(name, lines) if edit else lines) + "</segments></file>"
     return (x + "</nzb>").encode()
 
 
@@ -87,6 +90,7 @@ class News(socketserver.StreamRequestHandler):
             elif w.upper().startswith("AUTHINFO"):
                 self.wfile.write(b"281 ok\r\n")
             elif w.upper().startswith(("BODY", "ARTICLE")):
+                GO.wait(30)
                 b = ART.get(w.split("<")[-1].rstrip(">"))
                 self.wfile.write(b"430 no\r\n" if b is None else b"222 body\r\n" + b + b".\r\n")
             elif w.upper() == "QUIT":
@@ -108,16 +112,16 @@ time.sleep(2)
 B = "http://127.0.0.1:8788"
 
 
-def play(files, want, rng=None):
+def play(files, want, rng=None, edit=None):
     try:
-        j = json.load(urllib.request.urlopen(urllib.request.Request(B + "/nzb", post(files), method="POST"), timeout=20))
+        j = json.load(urllib.request.urlopen(urllib.request.Request(B + "/nzb", post(files, edit=edit), method="POST"), timeout=20))
         r = urllib.request.Request(j["stream_url"], headers={"Range": "bytes=%d-%d" % rng} if rng else {})
         got = urllib.request.urlopen(r, timeout=60).read()
         want = want[rng[0]:rng[1] + 1] if rng and want else want
         return "PLAYS" if got == want else "WRONG BYTES %d of %d" % (len(got), len(want or b""))
     except urllib.error.HTTPError as e:
         return e.read().decode()
-    except OSError as e:
+    except Exception as e:
         return "NO ANSWER %s" % e
 
 
@@ -152,6 +156,69 @@ loop = b"Rar!\x1a\x07\x01\0" + head(vint(3) + vint(2) + vint(2**64 - 17)) + b"\0
 name = b"Rar!\x1a\x07\x01\0" + head(vint(2) + vint(2) + vint(9) + vint(0) * 5 + vint(2**64 - 1)) + b"\0" * 100
 check("RAR5 with an absurd data size", play([("film.part01.rar", loop)], loop), "PLAYS")
 check("RAR5 with an absurd name length", play([("film.part01.rar", name)], name), "PLAYS")
+# What the list of pieces says: repeated ones do no harm, a gap is told before anything plays.
+one = [("film.mkv", film), ("a.nfo", b"x" * 500)]
+only = lambda name, change: lambda n, l: change(l) if n == name else l
+check("pieces listed twice and out of order", play(one, film, None, only("film.mkv", lambda l: l[40:] + l[:50] + l[7:9])), "PLAYS")
+check("the same, jumping", play(one, film, (1200000, 1300000), only("film.mkv", lambda l: l[:3] + l)), "PLAYS")
+check("a piece in the middle is not listed", play(one, film, None, only("film.mkv", lambda l: l[:30] + l[31:])), "missing")
+check("the first piece is not listed", play(one, film, None, only("film.mkv", lambda l: l[1:])), "missing")
+check("the last piece is not listed", play(one, film, None, only("film.mkv", lambda l: l[:-1])), "missing")
+check("a gap in a file that is not needed", play(one + [("b.par2", b"y" * 90000)], film, None, only("b.par2", lambda l: l[2:])), "PLAYS")
+cut = [("film.mkv.%03d" % (i + 1), film[i * 100000:(i + 1) * 100000]) for i in range(-(-len(film) // 100000))]
+check(".001 set", play(cut, film), "PLAYS")
+check(".001 set, a part is missing", play(cut[:4] + cut[5:], film), "missing")
+check(".001 set, the first part is missing", play(cut[1:], film), "missing")
+check(".001 set, a gap inside a part", play(cut, film, None, only("film.mkv.005", lambda l: l[:2] + l[3:])), "missing")
+check(".001 set, a part cut short", play(cut, film, None, only("film.mkv.005", lambda l: l[:-1])), "missing")
+check(".001 set, a part posted twice, once damaged", play(cut[:5] + [cut[4]] + cut[5:], film, None, (lambda seen: lambda n, l: l[1:] if n == "film.mkv.005" and not seen.append(1) and len(seen) == 1 else l)([])), "PLAYS")
+named = [("film.part%02d.rar" % (i + 1), p) for i, p in enumerate(rar5(film, 100000))]
+check("RAR set, a gap inside a part", play(named, film, None, only("film.part06.rar", lambda l: l[:2] + l[3:])), "missing")
+
+
+def add(files):
+    return json.load(urllib.request.urlopen(urllib.request.Request(B + "/nzb", post(files), method="POST"), timeout=20))["stream_url"]
+
+
+def answer(url):
+    try:
+        return "PLAYS" if urllib.request.urlopen(url, timeout=60).read() == film else "WRONG BYTES"
+    except urllib.error.HTTPError as e:
+        return e.read().decode()
+    except Exception as e:
+        return "NO ANSWER %s" % e
+
+
+# Many other sources are opened while videos are being read.
+small = [("other.mkv", film[:30000])]
+for what, files in (("plain file", one), ("RAR set", named), (".001 set", cut)):
+    url = add(files)
+    GO.clear()
+    got = []
+    ts = [threading.Thread(target=lambda: got.append(answer(url))) for _ in range(3)]
+    [t.start() for t in ts]
+    time.sleep(0.5)
+    try:
+        for _ in range(40):
+            add(small)
+    except OSError as e:
+        got.append("NO ANSWER %s" % e)
+    GO.set()
+    [t.join() for t in ts]
+    check("in use while 40 others are opened: " + what, "PLAYS" if got == ["PLAYS"] * 3 else str(got), "PLAYS")
+    check("  and it can still be opened again", answer(url), "PLAYS")
+# More videos in use at once than there are places.
+GO.clear()
+urls, got = [], []
+ts = []
+try:
+    for _ in range(24):
+        u = add(one); t = threading.Thread(target=lambda u=u: got.append(answer(u))); t.start(); ts.append(t); time.sleep(0.05)
+except OSError as e:
+    got.append("NO ANSWER %s" % e)
+GO.set()
+[t.join() for t in ts]
+check("24 in use at once", "PLAYS" if got == ["PLAYS"] * 24 else str(sorted(set(got))), "PLAYS")
 helper.terminate()
 out = open("/tmp/un.out").read()
 print("memory checker:", "clean" if "ERROR" not in out and "runtime error" not in out else out[-1500:])
