@@ -650,31 +650,39 @@ fn test_first_launch_and_progress() {
             }
             c.go_home();
             (c.home_row, c.home_col) = (0, 0);
-            assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
-            assert!(c.from_card && c.resume_ms() == 600_000);
-            assert_eq!(c.go_on(), AppAction::LoadStreamsForDetail);
+            assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+            assert!(c.from_card && c.resume_ms() == 600_000 && c.screen == app::Screen::Streams);
             assert_eq!(c.auto_source, known);
-            c.handle_key(NavKey::Down);
-            assert!(!c.auto_source);
-            c.handle_key(NavKey::Back);
-            assert!(c.screen == app::Screen::Detail);
+            assert_eq!(c.handle_key(NavKey::Back), AppAction::None);
+            assert!(c.screen == app::Screen::Home && !c.from_card && !c.auto_source);
+            assert!(c.focused_watching().is_some());
         }
+        // A show goes back to its page.
+        let show = c.metas.iter().position(|m| m.media_type == models::MediaType::Series).unwrap();
+        c.select_detail(show);
+        c.record_progress(600_000, 6_000_000, false);
+        c.go_home();
+        (c.home_row, c.home_col) = (0, 0);
+        assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+        assert_eq!(c.handle_key(NavKey::Back), AppAction::LoadDetailMeta);
+        assert!(c.screen == app::Screen::Detail);
         c.select_detail(movie);
         assert!(!c.from_card);
         // Not out yet: only the page.
-        c.progress.entries[0] = progress::Entry { id: id.clone(), name: "x".into(), series: true, season: 1, episode: 2, seed: (1, 1), released: "2099-01-01".into(), ..Default::default() };
+        c.progress.entries.clear();
+        c.progress.entries.push(progress::Entry { id: id.clone(), name: "x".into(), series: true, season: 1, episode: 2, seed: (1, 1), released: "2099-01-01".into(), ..Default::default() });
+        c.rebuild_home();
         c.go_home();
         (c.home_row, c.home_col) = (0, 0);
         assert!(c.focused_watching().is_some());
-        c.handle_key(NavKey::Select);
+        assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
         assert!(!c.from_card);
     }
     st.toggle_cw_menu();
     assert_eq!(st.cw_options(), vec![Details, StartOver, MarkWatched, Remove]);
     st.handle_key(NavKey::Down);
-    assert_eq!(st.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
     assert!(st.start_over && st.resume_ms() == 0 && st.cw_menu.is_none());
-    st.start_streams();
     st.handle_key(NavKey::Back);
     assert_eq!(st.resume_ms(), 600_000);
     st.go_home();

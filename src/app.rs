@@ -733,7 +733,7 @@ pub struct AppState {
     pub settings_start_last: bool,
     /// That source is being waited for; any button on the list ends it.
     pub auto_source: bool,
-    /// Opened by pressing a Continue Watching card: goes on right away.
+    /// Opened from a Continue Watching card: straight to the sources, without the page.
     pub from_card: bool,
     pub settings_prefer_dv: bool,
     pub settings_hdr: bool,
@@ -1115,12 +1115,23 @@ impl AppState {
         AppAction::LoadStreamsForDetail
     }
 
-    /// The same from a Continue Watching card. The source used last starts by itself;
-    /// without one the list waits for a choice.
-    pub fn go_on(&mut self) -> AppAction {
+    /// From a Continue Watching card (createContinueWatchingRoute). The source used last
+    /// starts behind the loading picture; without one the list opens.
+    fn go_on(&mut self, idx: usize, start_over: bool) -> AppAction {
+        self.select_detail(idx);
+        self.from_card = true;
+        self.start_over = start_over;
         let action = self.start_streams();
-        self.auto_source = self.from_card && self.has_last_source();
+        self.auto_source = self.has_last_source();
         action
+    }
+
+    /// The sources cannot be asked for before the add-on has told more about the title.
+    pub fn needs_detail(&self) -> bool {
+        self.current_detail_meta().map_or(false, |m| match m.media_type {
+            MediaType::Series => m.episodes.is_empty(),
+            _ => self.from_card && m.imdb.is_empty() && !m.id.starts_with("tt"),
+        })
     }
 
     fn has_last_source(&self) -> bool {
@@ -1517,9 +1528,7 @@ impl AppState {
                 match options[focus] {
                     CwOption::Details | CwOption::StartOver => {
                         if let Some(i) = self.metas.iter().position(|m| m.id == id) {
-                            let action = self.select_detail(i);
-                            self.start_over = options[focus] == CwOption::StartOver;
-                            return action;
+                            return if options[focus] == CwOption::StartOver { self.go_on(i, true) } else { self.select_detail(i) };
                         }
                     }
                     CwOption::MarkWatched => {
@@ -2494,9 +2503,7 @@ impl AppState {
                 let idx = self.current_home_meta_idx();
                 // An episode that is not out yet only has its page.
                 let go_on = self.focused_watching().map_or(false, |e| e.can_mark(self.now * 1000));
-                let action = self.select_detail(idx);
-                self.from_card = go_on;
-                return action;
+                return if go_on { self.go_on(idx, false) } else { self.select_detail(idx) };
             }
             NavKey::PrevPage | NavKey::NextPage => {
                 // Nuvio Modern home: L1/R1 jump rows like fast vertical paging.
@@ -2965,8 +2972,16 @@ impl AppState {
     fn handle_streams(&mut self, key: NavKey) -> AppAction {
         if key == NavKey::Back {
             self.start_over = false;
+            self.auto_source = false;
             self.screen = Screen::Detail;
             self.sidebar_idx = 0;
+            if core::mem::take(&mut self.from_card) {
+                // A film goes back to Home, a show to its page, which was not loaded yet.
+                if self.current_detail_meta().map_or(false, |m| m.media_type == MediaType::Series) {
+                    return AppAction::LoadDetailMeta;
+                }
+                self.screen = Screen::Home;
+            }
             return AppAction::None;
         }
         if key == NavKey::PrevPage || key == NavKey::NextPage {
@@ -3268,7 +3283,7 @@ impl AppState {
                 row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
                 row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to two more when a source does not start", none()),
-                row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Any button stops it", none()),
+                row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
                 row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
                 row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
                 row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),

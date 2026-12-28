@@ -1151,9 +1151,10 @@ fn detail_arrived(state: &mut AppState, feeds: &mut Feeds, store: &AddonStore, i
 
 fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &AddonStore, dcfg: &DebridConfig) {
     let idx = state.detail_meta_idx;
-    let (media_type, needs_detail) = match state.metas.get(idx) {
-        // The seed titles come with episodes; add-on series get them from the details.
-        Some(m) => (m.media_type, m.media_type == MediaType::Series && m.episodes.is_empty()),
+    // The seed titles come with episodes; add-on series get them from the details.
+    let needs_detail = state.needs_detail();
+    let media_type = match state.metas.get(idx) {
+        Some(m) => m.media_type,
         None => return,
     };
     let type_str = media_type.api_str();
@@ -1300,15 +1301,7 @@ fn handle_action(
             None
         }
         AppAction::LoadDetailMeta => {
-            if !state.start_over && !state.from_card {
-                request_detail(state, store);
-                return None;
-            }
-            load_meta_detail(state, store, state.detail_meta_idx);
-            state.go_to_resume_episode();
-            state.loading = false;
-            request_cast(state, feeds);
-            request_trailer(state, store);
+            request_detail(state, store);
             None
         }
         AppAction::LoadStreamsForDetail => {
@@ -2928,12 +2921,6 @@ fn run_interactive_ui(
                         hold_ticks = 0;
                     }
 
-                    // The source used last has answered: as if Cross was pressed on it.
-                    if nav_key.is_none() && state.auto_source_ready() {
-                        log_bytes(fd, b"[nuvio-rs] starting the source used last");
-                        nav_key = Some(NavKey::Select);
-                    }
-
                     if let Some(k) = nav_key {
                         let steps = if turbo && matches!(k, NavKey::Up | NavKey::Down | NavKey::Left | NavKey::Right) { 2 } else { 1 };
                         for step in 0..steps {
@@ -2959,6 +2946,9 @@ fn run_interactive_ui(
                             dirty = true;
                             let mut next = Some(action);
                             let mut tries = 0;
+                            // The source used last starts without showing the list.
+                            let mut quiet = false;
+                            let mut carry: Option<gfx::LoadingScreen> = None;
                             while let Some(action) = next.take() {
                                 let mut screen = None;
                                 let mut source = String::new();
@@ -2982,8 +2972,13 @@ fn run_interactive_ui(
                                         state.files.playing = Some(key);
                                     }
                                 }
-                                if let AppAction::PlayStream(i) = &action {
+                                let find_last = action == AppAction::LoadStreamsForDetail && state.auto_source;
+                                if find_last {
+                                    quiet = true;
                                     screen = Some(gfx::LoadingScreen::new(state.current_detail_meta()));
+                                }
+                                if let AppAction::PlayStream(i) = &action {
+                                    screen = Some(carry.take().unwrap_or_else(|| gfx::LoadingScreen::new(state.current_detail_meta())));
                                     if let Some(s) = state.streams.get(*i) {
                                         source = s.name.clone();
                                         listed_mb = s.size_mb;
@@ -2991,11 +2986,8 @@ fn run_interactive_ui(
                                     }
                                 }
                                 // Sources load in the background, unless the episode list is missing.
-                                let opened = action == AppAction::LoadDetailMeta;
-                                let known = (opened && !state.start_over && !state.from_card)
-                                    || action == AppAction::LoadStreamsForDetail
-                                        && state.current_detail_meta().map_or(true, |m| m.media_type != MediaType::Series || !m.episodes.is_empty());
-                                let (playback, back) = if is_slow(&action) && !known {
+                                let known = action == AppAction::LoadDetailMeta || action == AppAction::LoadStreamsForDetail && !state.needs_detail();
+                                let (playback, mut back) = if is_slow(&action) && !known {
                                     run_waiting(
                                         fd,
                                         pad_handle,
@@ -3010,8 +3002,36 @@ fn run_interactive_ui(
                                 } else {
                                     (handle_action(fd, state, store, dcfg, acc, feeds, action), false)
                                 };
-                                if opened && !back && (state.start_over || state.from_card) {
-                                    next = Some(state.go_on());
+                                if let (true, Some(mut sc)) = (find_last && !back, screen.as_mut()) {
+                                    let t0 = nuvio_now_ms();
+                                    let mut found = false;
+                                    while state.auto_source && nuvio_now_ms() - t0 < 30_000 {
+                                        found = state.auto_source_ready();
+                                        if found {
+                                            break;
+                                        }
+                                        if pad_pressed(pad_handle, &mut prev_btns).0 & ps5_io::BTN_CIRCLE != 0 {
+                                            back = true;
+                                            break;
+                                        }
+                                        pump_background(fd, state, feeds, store, acc);
+                                        images.pump();
+                                        sc.draw(&mut linear_fb, &mut images, nuvio_now_ms() as u32, "Preparing stream.", None);
+                                        present(&linear_fb);
+                                        ps5_io::usleep(12_000);
+                                    }
+                                    state.auto_source = false;
+                                    if !back {
+                                        log_bytes(fd, if found { b"[nuvio-rs] starting the source used last" as &[u8] } else { b"[nuvio-rs] the source used last is not there" });
+                                        next = if found { state.filtered_stream_indices().get(state.stream_idx).map(|&i| AppAction::PlayStream(i)) } else { None };
+                                        quiet = next.is_some();
+                                        carry = screen.take().filter(|_| quiet);
+                                        continue;
+                                    }
+                                }
+                                if back && quiet {
+                                    quiet = false;
+                                    next = Some(state.handle_key(NavKey::Back));
                                     continue;
                                 }
                                 let (url, payload, mut screen) = match (playback, screen) {
@@ -3139,6 +3159,11 @@ fn run_interactive_ui(
                                         .find(|&i| state.streams[i].name == source)
                                         .or_else(|| list.first().copied())
                                         .map(AppAction::PlayStream);
+                                }
+                                // The list was never seen, so it is not where to go back to.
+                                if quiet && next.is_none() && r.error.is_empty() {
+                                    quiet = false;
+                                    next = Some(state.handle_key(NavKey::Back));
                                 }
                             }
                             if state.progress_dirty {
