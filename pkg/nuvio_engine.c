@@ -299,6 +299,7 @@ static int parse_http_url(const char *url, HttpCtx *h) {
 
 static volatile int g_open_cancel = 0;
 static volatile int g_io_seek_wait = 0; /* a new jump is waiting for the reader */
+static volatile int g_seek_req;         /* set with a jump, cleared by the reader */
 
 static int http_stopped(const HttpCtx *h) { return h->abort_flag || g_open_cancel; }
 
@@ -785,11 +786,12 @@ static int pq_push(PktQueue *q, AVPacket *src, int serial) {
     size_t sz = (size_t)(dup->size > 0 ? dup->size : 0);
 
     pthread_mutex_lock(&q->mtx);
-    while (!q->abort && q->serial == serial &&
+    /* While paused nothing takes packets: a jump has to end the wait. */
+    while (!q->abort && !g_seek_req && q->serial == serial &&
            (q->count >= q->max_packets || q->bytes >= q->max_bytes)) {
         pthread_cond_wait(&q->cv_not_full, &q->mtx);
     }
-    if (q->abort || q->serial != serial) {
+    if (q->abort || g_seek_req || q->serial != serial) {
         int aborted = q->abort;
         pthread_mutex_unlock(&q->mtx);
         av_packet_free(&dup);
@@ -804,6 +806,13 @@ static int pq_push(PktQueue *q, AVPacket *src, int serial) {
     pthread_cond_signal(&q->cv_not_empty);
     pthread_mutex_unlock(&q->mtx);
     return 0;
+}
+
+/* Call after setting g_seek_req. */
+static void pq_wake_reader(PktQueue *q) {
+    pthread_mutex_lock(&q->mtx);
+    pthread_cond_broadcast(&q->cv_not_full);
+    pthread_mutex_unlock(&q->mtx);
 }
 
 static void pq_set_eof(PktQueue *q) {
@@ -2241,6 +2250,8 @@ int nuvio_player_seek_rel(int delta_sec) {
     g_seek_req = 1;
     g_io_seek_wait = 1;
     pthread_mutex_unlock(&g_seek_mtx);
+    pq_wake_reader(&g_vq);
+    pq_wake_reader(&g_aq);
     return 0;
 }
 
@@ -2255,6 +2266,8 @@ int nuvio_player_seek_to(int64_t pos_ms) {
     g_seek_req = 1;
     g_io_seek_wait = 1;
     pthread_mutex_unlock(&g_seek_mtx);
+    pq_wake_reader(&g_vq);
+    pq_wake_reader(&g_aq);
     return 0;
 }
 
@@ -2463,6 +2476,8 @@ int nuvio_player_select_audio(int stream_index) {
     g_last_pos_us = target;
     g_seek_req = 1;
     pthread_mutex_unlock(&g_seek_mtx);
+    pq_wake_reader(&g_vq);
+    pq_wake_reader(&g_aq);
 
     {
         char sb[128];
