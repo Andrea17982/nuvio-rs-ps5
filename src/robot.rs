@@ -34,6 +34,8 @@ struct Robot {
 
 static mut ROBOT: Option<Robot> = None;
 static mut PLAYING: bool = false;
+/// Somebody pressed a button: the script is over, but the run still saves nothing.
+static mut TAKEN: bool = false;
 /// Sources that did not open since the last picture.
 static mut FAILED: usize = 0;
 
@@ -92,6 +94,14 @@ pub fn active() -> bool {
     unsafe { ROBOT.is_some() }
 }
 
+pub fn taken() -> bool {
+    unsafe { TAKEN }
+}
+
+pub fn take() {
+    unsafe { TAKEN = true }
+}
+
 pub fn finish() {
     unsafe { ROBOT = None }
 }
@@ -138,6 +148,9 @@ pub unsafe fn pad(now: i64, pd: &mut io::PadData) -> Option<String> {
 /// The command the script is waiting at. `done_cmd` moves on.
 pub fn command() -> Option<String> {
     unsafe {
+        if TAKEN {
+            return None;
+        }
         match ROBOT.as_ref().map(|r| r.steps.get(r.at)) {
             Some(Some(Step::Cmd(c))) => Some(c.clone()),
             Some(None) => Some(String::from("end")),

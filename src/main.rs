@@ -1982,9 +1982,17 @@ unsafe fn open_pad(user_id: i32) -> c_int {
     if user_id >= 0 { ps5_io::scePadOpen(user_id, 0, 0, core::ptr::null()) } else { -1 }
 }
 
-/// The controller, or the test script in its place.
+/// The controller, or the test script in its place until a real button is pressed.
 unsafe fn read_pad(pad: c_int, pd: &mut ps5_io::PadData) -> bool {
-    if robot::active() {
+    let real = pad >= 0 && ps5_io::scePadReadState(pad, pd) == 0;
+    if robot::active() && !robot::taken() {
+        // The top bits are the console's own (its menu is open).
+        if real && pd.buttons & 0x1F_FFFF != 0 {
+            robot::take();
+            perf_log("a controller took over");
+            return true;
+        }
+        *pd = ps5_io::PadData::default();
         if let Some(mark) = robot::pad(nuvio_now_ms(), pd) {
             if mark.starts_with("shot") {
                 SHOT = mark;
@@ -1994,7 +2002,7 @@ unsafe fn read_pad(pad: c_int, pd: &mut ps5_io::PadData) -> bool {
         }
         return true;
     }
-    pad >= 0 && ps5_io::scePadReadState(pad, pd) == 0
+    real
 }
 
 /// New button presses since the last call.
