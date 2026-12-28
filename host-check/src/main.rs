@@ -914,6 +914,8 @@ fn run_tests() {
     // 1. Stream parser + sort orders.
     let mut list = sample_streams();
     assert_eq!(list.len(), 5);
+    // A title cut inside an emoji must not cost the whole answer.
+    assert_eq!(addons::parse_stream_response(br#"{"streams":[{"title":"one \ud83c"},{"title":"two"}]}"#).len(), 2);
     assert_eq!(list[0].size_label, "18.42 GB");
     streams::sort_streams(&mut list, SortOrder::QualityHdr);
     assert!(list[0].badge.contains("4K"));
