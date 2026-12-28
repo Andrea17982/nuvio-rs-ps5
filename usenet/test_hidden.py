@@ -117,6 +117,8 @@ def play(files, want, rng=None):
         return "PLAYS" if got == want else "WRONG BYTES %d of %d" % (len(got), len(want or b""))
     except urllib.error.HTTPError as e:
         return e.read().decode()
+    except OSError as e:
+        return "NO ANSWER %s" % e
 
 
 film = b"\x1a\x45\xdf\xa3" + random.randbytes(1500000)
@@ -144,6 +146,12 @@ check("scrambled, locked with a password", play([(rnd(), p) for p in rar5(film, 
 check("normal names", play([("film.part%02d.rar" % (i + 1), p) for i, p in enumerate(rar5(film, 100000))], film), "PLAYS")
 check("one plain file with extras", play([("film.mkv", film), ("a.nfo", b"x" * 500), ("b.par2", b"y" * 5000)], film), "PLAYS")
 check("one plain file, scrambled name", play([(rnd(), film)] + par, film), "PLAYS")
+# Sizes near 2^64: the first sends an unchecked parser back to the start, for ever.
+# Neither is an archive then, so the file is served as it is.
+loop = b"Rar!\x1a\x07\x01\0" + head(vint(3) + vint(2) + vint(2**64 - 17)) + b"\0" * 100
+name = b"Rar!\x1a\x07\x01\0" + head(vint(2) + vint(2) + vint(9) + vint(0) * 5 + vint(2**64 - 1)) + b"\0" * 100
+check("RAR5 with an absurd data size", play([("film.part01.rar", loop)], loop), "PLAYS")
+check("RAR5 with an absurd name length", play([("film.part01.rar", name)], name), "PLAYS")
 helper.terminate()
 out = open("/tmp/un.out").read()
 print("memory checker:", "clean" if "ERROR" not in out and "runtime error" not in out else out[-1500:])

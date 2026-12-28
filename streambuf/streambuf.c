@@ -1550,7 +1550,7 @@ static void handle_fetch(int cfd, const char *method, const char *query, const F
                     whole = br_read_line(&br, line, sizeof(line)) == 0;
                     break;
                 }
-                if (len + chunk_sz > SB_FETCH_MAX_BYTES) chunk_sz = SB_FETCH_MAX_BYTES - len;
+                if (chunk_sz > SB_FETCH_MAX_BYTES - len) chunk_sz = SB_FETCH_MAX_BYTES - len;
                 if (len + chunk_sz > cap) {
                     size_t ncap = cap;
                     while (ncap < len + chunk_sz) ncap *= 2u;
