@@ -1045,17 +1045,28 @@ static void sub_trim(char *s) {
     if (start > 0) memmove(s, s + start, len - start + 1);
 }
 
+/* "<i>", "</i>" or "<00:01.000>", but not the "<" of "I <3 you". */
+static int sub_is_tag(const char *s) {
+    size_t n = 1;
+    if (s[1] >= '0' && s[1] <= '9') n += strspn(s + 1, "0123456789:.");
+    else if ((s[1] | 32) >= 'a' && (s[1] | 32) <= 'z') n += strcspn(s + 1, "<>");
+    else if (s[1] == '/') n += strcspn(s + 1, "<>");
+    return s[n] == '>' && n > 1;
+}
+
 static void sub_clean_text(const char *input, char *output, size_t output_size) {
     if (!input || !output || output_size == 0) return;
     size_t w = 0;
-    int in_angle = 0, in_brace = 0;
+    int in_angle = 0, in_brace = 0, drawing = 0;
     for (size_t i = 0; input[i] && w + 1 < output_size; i++) {
         unsigned char c = (unsigned char)input[i];
-        if (c == '<') { in_angle = 1; continue; }
+        if (c == '<' && sub_is_tag(input + i)) { in_angle = 1; continue; }
         if (in_angle && c == '>') { in_angle = 0; continue; }
         if (c == '{') { in_brace = 1; continue; }
         if (in_brace && c == '}') { in_brace = 0; continue; }
-        if (in_angle || in_brace) continue;
+        /* {\p1} starts a drawing, {\p0} goes back to words. */
+        if (in_brace && c == '\\' && input[i + 1] == 'p' && input[i + 2] >= '0' && input[i + 2] <= '9') drawing = input[i + 2] != '0';
+        if (in_angle || in_brace || drawing) continue;
         if (c == '\\' && (input[i + 1] == 'N' || input[i + 1] == 'n')) {
             output[w++] = '\n';
             i++;
@@ -1275,10 +1286,9 @@ static void sub_feed_packet(const AVPacket *pkt) {
             char text[SUB_TEXT_CAP];
             sub_extract_text(&sub, text, sizeof(text));
             avsubtitle_free(&sub);
-            if (text[0]) {
-                sub_append_cue(t, start_us, end_us, text);
-                return;
-            }
+            /* Nothing left: a drawing, not a packet to read as raw text. */
+            if (text[0]) sub_append_cue(t, start_us, end_us, text);
+            return;
         } else {
             avsubtitle_free(&sub);
         }
@@ -2505,28 +2515,26 @@ int nuvio_player_select_subtitle(int stream_index) {
 }
 
 /* Active cue text at playback timestamp time_us (microseconds). Returns 1 and
- * writes NUL-terminated UTF-8 into buf when a cue is active, 0 when none. */
+ * writes NUL-terminated UTF-8 into buf when a cue is active, 0 when none.
+ * Cues that overlap go below each other, the oldest first. */
 int nuvio_player_get_subtitle_text(int64_t time_us, char *buf, int cap) {
     if (!buf || cap <= 0) return -1;
     buf[0] = '\0';
     if (!g_fmt) return -1;
     int found = 0;
-    int64_t best_start = INT64_MIN;
+    const char *last = "";
     pthread_mutex_lock(&g_sub_mtx);
     int sidx = g_sidx;
     if (sidx >= 0) {
         SubTrack *t = sub_find_track_by_stream(sidx);
         if (t && t->cues && t->count > 0) {
             for (int i = 0; i < t->count; i++) {
-                int idx = t->write_pos - 1 - i;
-                while (idx < 0) idx += SUB_MAX_CUES;
-                SubCue *c = &t->cues[idx];
-                if (c->text[0] && time_us >= c->start_us && time_us <= c->end_us) {
-                    if (!found || c->start_us >= best_start) {
-                        snprintf(buf, (size_t)cap, "%s", c->text);
-                        best_start = c->start_us;
-                        found = 1;
-                    }
+                SubCue *c = &t->cues[(t->write_pos - t->count + i + SUB_MAX_CUES) % SUB_MAX_CUES];
+                /* The same line again is only its outline or glow. */
+                if (time_us >= c->start_us && time_us < c->end_us && strcmp(c->text, last) != 0) {
+                    sub_append_line(buf, (size_t)cap, c->text);
+                    last = c->text;
+                    found = 1;
                 }
             }
         }

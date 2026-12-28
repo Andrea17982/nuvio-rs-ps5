@@ -202,15 +202,23 @@ fn parse_digits(slice: &[u8]) -> Option<u64> {
     Some(v)
 }
 
+/// "<i>", "</i>" or "<00:01.000>", but not the "<" of "I <3 you". `s` starts after the "<".
+fn is_tag(s: &str) -> bool {
+    let Some(end) = s.find(|c| c == '<' || c == '>') else { return false };
+    s[end..].starts_with('>')
+        && (s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
+            || end > 0 && s[..end].bytes().all(|b| b.is_ascii_digit() || b == b':' || b == b'.'))
+}
+
 /// Strip simple SRT/HTML tags like `<i>`, `</i>`, `<font ...>`, `{\an8}` for clean rendering.
 pub fn strip_markup(input: &str, out: &mut String) {
     out.clear();
     let mut in_angle = false;
     let mut in_brace = false;
-    for ch in input.chars() {
+    for (i, ch) in input.char_indices() {
         match ch {
-            '<' => in_angle = true,
-            '>' => in_angle = false,
+            '<' if is_tag(&input[i + 1..]) => in_angle = true,
+            '>' if in_angle => in_angle = false,
             '{' => in_brace = true,
             '}' => in_brace = false,
             _ if !in_angle && !in_brace => out.push(ch),
