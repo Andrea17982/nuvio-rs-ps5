@@ -227,21 +227,22 @@ impl<'a> Parser<'a> {
                         b't' => out.push('\t'),
                         b'u' => {
                             let hi = self.hex4()?;
+                            // Half a pair, from a text cut inside an emoji, becomes U+FFFD.
                             let cp = if (0xD800..=0xDBFF).contains(&hi) {
-                                if self.pos + 2 > self.b.len()
-                                    || self.b[self.pos] != b'\\'
-                                    || self.b[self.pos + 1] != b'u'
-                                {
-                                    return Err(Error::InvalidUnicode);
+                                let after = self.pos;
+                                let mut lo = 0;
+                                if self.b[after..].starts_with(b"\\u") {
+                                    self.pos += 2;
+                                    lo = self.hex4()?;
                                 }
-                                self.pos += 2;
-                                let lo = self.hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&lo) {
-                                    return Err(Error::InvalidUnicode);
+                                if (0xDC00..=0xDFFF).contains(&lo) {
+                                    0x10000 + (((hi as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00))
+                                } else {
+                                    self.pos = after;
+                                    0xFFFD
                                 }
-                                0x10000 + (((hi as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00))
                             } else if (0xDC00..=0xDFFF).contains(&hi) {
-                                return Err(Error::InvalidUnicode);
+                                0xFFFD
                             } else {
                                 hi as u32
                             };
@@ -501,8 +502,17 @@ mod tests {
         let v = parse(r#""A\u0041\u00e9\uD83D\uDE00\/""#).unwrap();
         assert_eq!(v.as_str(), Some("AAé😀/"));
         assert_eq!(to_string(&v), "\"AAé😀/\"");
-        assert!(parse(r#""\uD800""#).is_err());
-        assert!(parse(r#""\uDC00""#).is_err());
+        for (src, want) in [
+            (r#""a\uD800""#, "a\u{FFFD}"),
+            (r#""\uDC00b""#, "\u{FFFD}b"),
+            (r#""\uD83C\u0041""#, "\u{FFFD}A"),
+            (r#""\uD83C\uD83D\uDE00""#, "\u{FFFD}\u{1F600}"),
+            (r#""\uD83C\n""#, "\u{FFFD}\n"),
+        ] {
+            assert_eq!(parse(src).unwrap().as_str(), Some(want));
+        }
+        assert!(parse(r#""\uD83C\uZZZZ""#).is_err());
+        assert!(parse(r#""\uD83C"#).is_err());
     }
 
     #[test]
