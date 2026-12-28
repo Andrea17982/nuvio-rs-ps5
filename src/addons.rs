@@ -1047,12 +1047,18 @@ fn stream_item_to_entry(item: &StreamItem, default_name: &str) -> Option<StreamE
     let title = item.title.clone()
         .or_else(|| item.description.clone())
         .unwrap_or_else(|| name.clone());
-    let (mut badge, quality_score) = streams::extract_badge_and_score(&title);
+    let filename = item.filename.as_deref().unwrap_or("");
+    let about = streams::quality_text(item.name.as_deref().unwrap_or(""), &title, filename);
+    let (mut badge, quality_score) = streams::extract_badge_and_score(&about);
     let ready = streams::ready_mark(&name);
     if ready < 0 {
         badge.push_str(if badge.is_empty() { "NOT READY" } else { " NOT READY" });
     }
-    let (size_label, size_mb) = streams::parse_size_mb(&title);
+    let (mut size_label, mut size_mb) = streams::parse_size_mb(&title);
+    if let (0, Some(bytes)) = (size_mb, item.video_size.filter(|&b| b > 0)) {
+        size_mb = bytes / (1024 * 1024);
+        size_label = format!("{}.{:02} GB", size_mb / 1024, (size_mb % 1024) * 100 / 1024);
+    }
     Some(StreamEntry {
         name,
         title,
