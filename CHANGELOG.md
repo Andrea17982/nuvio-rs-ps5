@@ -11,7 +11,8 @@
 - Usenet: an upload with missing pieces is reported before it starts, so the next source can be tried. Before, the picture
   broke or the film ended early.
 - Usenet: uploads that list a piece twice play correctly.
-- Usenet: a piece that arrives cut short is fetched again. Before, the video could stop at that place every time.
+- Usenet: a damaged piece in an upload costs a short moment of the picture. Before, the video stopped there every
+  time.
 - Usenet: indexers on a port of their own work, and so do older RAR uploads with a comment inside.
 - Links with a user name and password, with spaces, or that lead on to another address now play. The password is only
   sent to the server it belongs to.
