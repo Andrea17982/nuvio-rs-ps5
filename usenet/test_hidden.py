@@ -80,6 +80,9 @@ def post(files, seg=20000, edit=None):
     return (x + "</nzb>").encode()
 
 
+TRIM = None
+
+
 class News(socketserver.StreamRequestHandler):
     def handle(self):
         self.wfile.write(b"200 hi\r\n")
@@ -92,6 +95,9 @@ class News(socketserver.StreamRequestHandler):
             elif w.upper().startswith(("BODY", "ARTICLE")):
                 GO.wait(30)
                 b = ART.get(w.split("<")[-1].rstrip(">"))
+                if TRIM is not None and b and b not in TRIM:  # cut short the first time, without a checksum
+                    TRIM.add(b)
+                    b = b"\r\n".join(b.split(b"\r\n")[:-12]) + b"\r\n=yend size=20000 part=1\r\n"
                 self.wfile.write(b"430 no\r\n" if b is None else b"222 body\r\n" + b + b".\r\n")
             elif w.upper() == "QUIT":
                 return
@@ -219,6 +225,11 @@ except OSError as e:
 GO.set()
 [t.join() for t in ts]
 check("24 in use at once", "PLAYS" if got == ["PLAYS"] * 24 else str(sorted(set(got))), "PLAYS")
+TRIM = set()
+check("every piece arrives cut short the first time", play(one, film), "PLAYS")
+TRIM = None
+
+
 # A comment in front of the file (RAR4 keeps it in a block with data behind its header).
 def comment(p, size):
     return p[:20] + struct.pack("<HBHHI", 0, 0x7A, 0x8000, 11 + 5, size) + b"\0" * 5 + random.randbytes(size) + p[20:]

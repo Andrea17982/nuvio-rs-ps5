@@ -103,6 +103,8 @@ int nntp_fetch_body_yenc(NntpClient *c, const char *msgid,
         if (!st.seen_begin || pos == 0 || want != (uint64_t)pos) return -4;
         return 1;
     }
+    /* Cut short, with no checksum to tell: worth asking again. */
+    if (st.seen_part && st.part_end >= st.part_begin && st.part_end - st.part_begin + 1 != (uint64_t)pos) return -5;
     return 0;
 }
 

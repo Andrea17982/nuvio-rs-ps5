@@ -1,4 +1,4 @@
-/* ps5-usenet v0.1.0 â€” Standalone multi-connection NNTP-over-TLS -> HTTP Range streamer.
+/* ps5-usenet v0.1.0 — Standalone multi-connection NNTP-over-TLS -> HTTP Range streamer.
  * Runs on PS5 (127.0.0.1:8788). Reads credentials from /data/usenet/config.json (never logged).
  *
  * Endpoints:
@@ -47,7 +47,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.6.9"
+#define UN_VERSION      "0.7.0"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -699,7 +699,7 @@ static int fetch_article_to_buf(const char *msgid, uint8_t *buf, size_t cap, siz
             break;
         }
         un_log("article fetch rc=%d (attempt %d)", rc, attempt + 1);
-        /* Transport error â€” reconnect once */
+        /* Transport error — reconnect once */
         pool_close_slot(s);
     }
 
@@ -1611,7 +1611,7 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
         size_t slen = 0;
         schedule_seg_prefetch(id_copy, vols, nvols, vi, si);
         if (get_seg_copy(id_copy, VOL_SEG(vi, si), file->segments[si].msgid, file->segments[si].bytes, &wb, &slen, NULL) != 0 || soff >= slen) {
-            un_log("stream part %zu seg %zu fetch failed", vi, si);
+            un_log("stream part %zu seg %zu fetch failed (%zu bytes of %llu, wanted from %zu)", vi, si, slen, (unsigned long long)seg_sz, soff);
             break;
         }
         if ((uint64_t)(slen - soff) > vols[vi].len - in_vol) slen = soff + (size_t)(vols[vi].len - in_vol);
