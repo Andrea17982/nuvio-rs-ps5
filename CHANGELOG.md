@@ -1,5 +1,19 @@
 # Changes
 
+## 0.14.8
+
+- Nuvio RS can update itself. The banner on Home now has "Update now": it downloads the new version, checks it, and
+  installs it when you close the app. It never starts by itself, and login and settings stay. You still install 0.14.8
+  by hand; the button works from the version after it.
+- Every update is signed. A download that is damaged, older or not from this project is refused, and the version you have
+  stays. If a file cannot be replaced, the old ones are put back.
+- Usenet: opening many other sources no longer crashes the helper or stops the video that is playing.
+- Usenet: an upload with missing pieces is reported before it starts, so the next source can be tried. Before, the picture
+  broke or the film ended early.
+- Usenet: uploads that list a piece twice play correctly.
+
+The first two Usenet problems were found by [Andrea17982](https://github.com/Andrea17982).
+
 ## 0.14.7
 
 - Player: Circle hides the controls, also while paused. Press it again to leave the video.

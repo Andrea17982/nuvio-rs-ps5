@@ -7,10 +7,14 @@ python build.py images     # the build tools, once
 python build.py helpers    # the two helper programs
 python build.py app        # the app itself
 python build.py test       # tests on the PC, pictures of every screen in previews/
-python tools/make_release.py 0.14.7
+python tools/make_release.py 0.14.8
 ```
 
 The finished app is `pkg/PPSA98787`; the zip lands in `dist/`.
+
+The app only installs updates that are signed. Your own build carries this project's public key in
+`streambuf/update_key.h`; to ship updates for a fork, put your own key there and change the address in
+`streambuf/update.h`. `tools/sign_release.py` signs a zip.
 
 ## The Nuvio key
 

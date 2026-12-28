@@ -19,8 +19,12 @@ AFTER EVERY PS5 RESTART
 2. Open Nuvio. It starts its own helpers, you don't have to send anything.
    If Nuvio says its helper is not running, the ELF loader isn't on (port 9021).
 
-UPDATING FROM AN OLDER VERSION
-- Close Nuvio and copy the PPSA98787 folder over the old one.
+UPDATING
+- From 0.14.8 on: press "Update now" in the banner on Home. When it says the
+  update is ready, close Nuvio, wait 5 seconds and open it again.
+  This needs Nuvio in /data/homebrew/PPSA98787. Anywhere else: by hand.
+- By hand, and from 0.14.7 or older: close Nuvio and copy the PPSA98787 folder
+  over the old one.
 - Coming from 0.14.4 or older: the app now has its own ID, so it gets a new tile.
   Copy the PPSA98787 folder, check that it works, then delete the old Nuvio RS
   tile and its folder /data/homebrew/PPSA99997. Your login and settings stay.
