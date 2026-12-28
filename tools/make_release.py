@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Make the release zip from pkg/PPSA98787.
 
-    python tools/make_release.py 0.14.5
+    python tools/make_release.py 0.14.6
 """
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib

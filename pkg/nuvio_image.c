@@ -135,7 +135,8 @@ void nuvio_image_free(void *p) { free(p); }
 #define IMG_CARD_MARK '\x01'
 /* '\x02' does the same and keeps the file, so it is there at once next time. */
 #define IMG_KEEP_MARK '\x02'
-#define IMG_KEEP_DAYS 30
+/* Older than this: shown at once, then downloaded again for the next time. */
+#define IMG_KEEP_FRESH_SEC 86400
 #ifndef IMG_KEEP_DIR
 #define IMG_KEEP_DIR "/data/nuvio-rs/avatars"
 #endif
@@ -277,17 +278,18 @@ static void img_keep_path(const char *url, char *out, size_t cap, const char *en
     snprintf(out, cap, "%s/%016llx%s", IMG_KEEP_DIR, (unsigned long long)h, end);
 }
 
-static int img_keep_load(const char *url, uint8_t **out, size_t *out_len) {
+static int img_keep_load(const char *url, uint8_t **out, size_t *out_len, int *old) {
     char path[128];
     struct stat st;
     img_keep_path(url, path, sizeof(path), ".img");
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > IMG_MAX_BYTES ||
-        time(NULL) - st.st_mtime > (time_t)IMG_KEEP_DAYS * 86400) {
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > IMG_MAX_BYTES) {
         close(fd);
         return -1;
     }
+    time_t age = time(NULL) - st.st_mtime;
+    *old = age < 0 || age > IMG_KEEP_FRESH_SEC;
     size_t len = (size_t)st.st_size, at = 0;
     uint8_t *buf = (uint8_t *)malloc(len);
     while (buf && at < len) {
@@ -337,12 +339,12 @@ static void *img_worker_main(void *arg) {
         memcpy(url, g_reqs[pick].url, sizeof(url));
         pthread_mutex_unlock(&g_mu);
 
-        int keep = url[0] == IMG_KEEP_MARK, card = keep || url[0] == IMG_CARD_MARK, kept = 0;
+        int keep = url[0] == IMG_KEEP_MARK, card = keep || url[0] == IMG_CARD_MARK, kept = 0, old = 0;
         uint8_t *raw = NULL;
         size_t raw_len = 0;
         int w = 0, h = 0, rc;
         uint32_t *pixels = NULL;
-        if (keep && img_keep_load(url + 1, &raw, &raw_len) == 0) {
+        if (keep && img_keep_load(url + 1, &raw, &raw_len, &old) == 0) {
             kept = nuvio_image_decode_fit(raw, (int)raw_len, IMG_CARD_MAX, IMG_CARD_MAX, &w, &h, &pixels) == 0;
             free(raw);
             raw = NULL;
@@ -371,6 +373,19 @@ static void *img_worker_main(void *arg) {
         g_reqs[pick].state = 0;
         g_reqs[pick].url[0] = 0;
         pthread_mutex_unlock(&g_mu);
+
+        /* The kept file is only replaced by a picture that can be read. */
+        if (kept && old) {
+            raw = NULL;
+            pixels = NULL;
+            if (img_fetch_http(url + 1, &raw, &raw_len) == 0) {
+                if (nuvio_image_decode_fit(raw, (int)raw_len, IMG_CARD_MAX, IMG_CARD_MAX, &w, &h, &pixels) == 0) {
+                    img_keep_save(url + 1, raw, raw_len);
+                    free(pixels);
+                }
+                free(raw);
+            }
+        }
     }
     return NULL;
 }

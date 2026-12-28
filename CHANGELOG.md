@@ -1,5 +1,16 @@
 # Changes
 
+## 0.14.6
+
+- Soft menu sounds for moving, selecting and going back. Settings, Appearance: Off, Soft or Normal. Never during a video.
+- A banner like the one in Nuvio TV tells you when a new version is out. Square dismisses it. It asks GitHub once a day;
+  Settings, About turns it off.
+- Sources: only one source "like last time" goes on top. The rest is sorted by size again, so big ones are not buried.
+- Profile pictures are checked for a new version once a day, not once a month.
+- Clearer messages when a source does not play.
+- Settings, About shows where to report a problem.
+- The Usenet helper no longer gives web pages of other programs access.
+
 ## 0.14.5
 
 - The app has its own ID, `PPSA98787`, so it no longer clashes with Nuvio PS5. It gets a new tile; login and

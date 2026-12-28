@@ -1,4 +1,4 @@
-//! nuvio-rs v0.14.5 — Nuvio Android TV port for PS5 (PPSA98787).
+//! nuvio-rs v0.14.6 — Nuvio Android TV port for PS5 (PPSA98787).
 //! Native Rust UI (no browser) backed by the verified EVO AGC GPU 4K HDR10/DV
 //! player, libSceVideodec2 hardware decode, FFmpeg/libdav1d, and libSceAudioOut.
 
@@ -111,6 +111,9 @@ extern "C" {
     fn nuvio_player_close();
     fn nuvio_player_last_error() -> *const c_char;
     fn nuvio_player_stream_info() -> *const c_char;
+    fn nuvio_sfx_play(kind: c_int, vol: c_int);
+    fn nuvio_sfx_stop() -> c_int;
+    fn nuvio_sfx_state() -> c_int;
 }
 
 struct LibcAlloc;
@@ -1059,6 +1062,16 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 changed |= n > 0;
                 log_bytes(fd, format!("[nuvio-rs] episode lengths: {} known, {} filled in", list.len(), n).as_bytes());
             }
+            (Slot::Update, got) => {
+                // Without an answer it is tried again at the next start.
+                if let Got::Bytes(body) = got {
+                    state.update_answer(&body, unix_now());
+                    if !robot::active() && fs::write_file_str(app::SETTINGS_PATH, &state.settings_to_json()) {
+                        state.settings_dirty = false;
+                    }
+                }
+                log_bytes(fd, format!("[nuvio-rs] newest version: {} (this is {})", if state.update_latest.is_empty() { "unknown" } else { &state.update_latest }, app::VERSION).as_bytes());
+            }
             (Slot::Cast, Got::Cast(list)) if done.gen == feeds.cast => {
                 log_bytes(fd, format!("[nuvio-rs] cast: {} people, {} photos", list.len(), list.iter().filter(|p| !p.photo.is_empty()).count()).as_bytes());
                 state.cast = list;
@@ -1982,6 +1995,9 @@ unsafe fn run_playback_loop(
     let mut url_z = Vec::with_capacity(url.len() + 1);
     url_z.extend_from_slice(url.as_bytes());
     url_z.push(0);
+    // The menu sounds give the audio output back first.
+    let quiet = nuvio_sfx_stop() == 1;
+    log_bytes(fd, format!("[nuvio-rs] menu sounds: port 0x{:x} closed={}", nuvio_sfx_state(), quiet).as_bytes());
     log_bytes(fd, format!("[nuvio-rs] player opening: {}", title).as_bytes());
     let fail = |msg: &str| PlayResult { status: format!("Could not play this source: {}", msg), error: format!("Could not play this source: {}", msg), ..PlayResult::default() };
     nuvio_player_set_buffer_mb(prefs.buffer_mb as c_int);
@@ -2804,6 +2820,7 @@ fn run_interactive_ui(
                     if long || (pressed & ps5_io::BTN_OPTIONS) != 0 {
                         cross_since = 0;
                         state.toggle_cw_menu();
+                        nuvio_sfx_play(1, app::MENU_SOUNDS[state.menu_sounds % app::MENU_SOUNDS.len()].1);
                         dirty = true;
                     }
                     let mut nav_key: Option<NavKey> = if tapped || ((pressed & ps5_io::BTN_CROSS) != 0 && !on_card) {
@@ -2841,9 +2858,21 @@ fn run_interactive_ui(
 
                     if let Some(k) = nav_key {
                         let steps = if turbo && matches!(k, NavKey::Up | NavKey::Down | NavKey::Left | NavKey::Right) { 2 } else { 1 };
-                        for _ in 0..steps {
+                        for step in 0..steps {
+                            let before = state.focus_mark();
                             let action = state.handle_key(k);
+                            if step == 0 {
+                                let vol = app::MENU_SOUNDS[state.menu_sounds % app::MENU_SOUNDS.len()].1;
+                                match k {
+                                    NavKey::Select => nuvio_sfx_play(1, vol),
+                                    NavKey::Back => nuvio_sfx_play(2, vol),
+                                    // Quieter while a direction is held.
+                                    _ if action != AppAction::None || state.focus_mark() != before => nuvio_sfx_play(0, if hold_ticks > 0 { vol / 2 } else { vol }),
+                                    _ => {}
+                                }
+                            }
                             if action == AppAction::ExitApp {
+                                nuvio_sfx_stop();
                                 if pad_handle >= 0 {
                                     ps5_io::scePadClose(pad_handle);
                                 }
@@ -3064,6 +3093,7 @@ fn run_interactive_ui(
                 }
             }
             dirty |= pump_background(fd, state, feeds, store, acc);
+            dirty |= state.update_tick(nuvio_now_ms());
             if let Some(step) = feeds.debrid_step.take() {
                 if state.debrid_auth.is_some() {
                     dirty |= debrid_answer(fd, state, dcfg, step);
@@ -3231,7 +3261,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         log_bytes(
             fd,
             format!(
-                "[nuvio-rs] v0.14.5 booted (metas={} addons={} theme={})",
+                "[nuvio-rs] v0.14.6 booted (metas={} addons={} theme={})",
                 state.metas.len(),
                 store.addons.len(),
                 state.theme.label()
@@ -3269,6 +3299,15 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         fetch_manifests(&mut feeds, &store);
         reload_catalogs(fd, &mut state, &mut feeds, &store);
         start_sync(&mut state, &acc);
+        if state.update_due(unix_now()) {
+            bg::submit(Slot::Update, 0, 0, false, Box::new(|| {
+                let path = net::streambuf_fetch_path("https://api.github.com/repos/mutexfs/nuvio-rs-ps5/releases/latest");
+                match net::get(net::STREAMBUF_PORT, &path, &[], 10, 512 * 1024) {
+                    Some(r) if r.ok() => Got::Bytes(r.body),
+                    _ => Got::Failed,
+                }
+            }));
+        }
         state.filter_search();
         // Same order as the TV: sign-in once, then "Who's watching?", then Home.
         if acc.signed_in() {
@@ -3309,7 +3348,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
             log_bytes(
                 fd,
                 format!(
-                    "[nuvio-rs] headless v0.14.5 rendered {}/{} screens ok (metas={} streams={})",
+                    "[nuvio-rs] headless v0.14.6 rendered {}/{} screens ok (metas={} streams={})",
                     8,
                     8,
                     state.metas.len(),

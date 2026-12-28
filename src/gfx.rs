@@ -1931,7 +1931,7 @@ fn draw_home(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pale
         }
         let is_cw = row.key.contains("continue");
         let (card_w, card_h) = if is_cw { (cw_cw, ch_cw) } else { (cw_post, ch_post) };
-        let row_focus = !state.sidebar_focused && state.home_row == ri;
+        let row_focus = !state.sidebar_focused && state.update_focus == 0 && state.home_row == ri;
         let mut cx = row_x;
         // Scroll horizontal LazyRow to keep focused column visible.
         let visible_cols = ((ROOT_R + 100 - row_x + item_gap) / (card_w + item_gap)).max(1);
@@ -2455,8 +2455,11 @@ fn draw_stream_card(
     // Badge chips: height 20dp, radius 6dp, labelSmall, #0A0C0C bg.
     let mut badges = stream_badge_list(stream);
     let last = state.is_last_used(stream);
+    let alike = !last && !state.stream_pinned.is_empty() && state.stream_pinned == stream.url;
     if last {
         badges.insert(0, "LAST USED".into());
+    } else if alike {
+        badges.insert(0, "LIKE LAST TIME".into());
     }
     let mut chx = bx;
     let chip_h = dp(20.0);
@@ -2467,7 +2470,7 @@ fn draw_stream_card(
         if chx + cw > x + w - pad - dp(110.0) {
             break;
         }
-        let (bg, ink) = if last && i == 0 { (p.secondary, p.on_secondary) } else { (0xFF0A_0C0C, C_WHITE) };
+        let (bg, ink) = if (last || alike) && i == 0 { (p.secondary, p.on_secondary) } else { (0xFF0A_0C0C, C_WHITE) };
         fill_rounded(fb, chx, chip_y, cw, chip_h, dp(6.0), bg);
         stroke_rounded(fb, chx, chip_y, cw, chip_h, dp(6.0), 2, bg);
         text(fb, chx + dp(6.0), chip_y + (chip_h.saturating_sub(LH_LABEL_S)) / 2, b, FS_LABEL_S, ink, WEIGHT_MEDIUM);
@@ -3491,6 +3494,70 @@ fn draw_library(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &P
 }
 
 /// When the trailer cannot be played here, the phone shows it.
+/// UpdateBanner.kt: a strip across the top that pushes the screen down.
+fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: &Palette) {
+    if state.screen != Screen::Home || state.update_open <= 0 {
+        return;
+    }
+    let h = dp(76.0);
+    let left = 1.0 - state.update_open as f32 / 1000.0;
+    let open = (h as f32 * (1.0 - left * left * left)) as usize;
+    let under = fb[..WIDTH * h].to_vec();
+    fb.copy_within(0..WIDTH * (HEIGHT - open), WIDTH * open);
+    fill_rect(fb, 0, 0, WIDTH, h, p.background_elevated);
+    fill_rect(fb, 0, h - dp(1.0), WIDTH, dp(1.0), p.divider);
+    let pad = dp(32.0);
+    icon_art(fb, images, "asset:icon_update", pad, (h - dp(28.0)) / 2, dp(28.0), p.text_primary);
+    let tx = pad + dp(40.0);
+    let ty = (h - LH_TITLE_M - dp(2.0) - LH_BODY_S) / 2;
+    text(fb, tx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_TITLE_M, p.text_primary, WEIGHT_SEMIBOLD);
+    text(fb, tx, ty + LH_TITLE_M + dp(2.0), "Update available", FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
+
+    let (r, cy) = (dp(22.0), h / 2);
+    let cx = WIDTH - pad - r;
+    let on = state.update_focus == 2;
+    fill_circle(fb, cx, cy, r, if on { p.secondary } else { p.background_card });
+    if on {
+        stroke_circle(fb, cx, cy, r + dp(4.0), dp(2.0), p.focus_ring);
+    }
+    icon_art(fb, images, "asset:icon_close", cx - dp(11.0), cy - dp(11.0), dp(22.0), if on { p.on_secondary } else { p.text_primary });
+
+    let label = "How to update";
+    let bw = text_width_px(label, FS_LABEL_L, WEIGHT_SEMIBOLD) + dp(36.0);
+    let bh = LH_LABEL_L + dp(20.0);
+    let (bx, by) = (cx - r - dp(12.0) - bw, (h - bh) / 2);
+    fill_rounded(fb, bx, by, bw, bh, bh / 2, p.secondary);
+    if state.update_focus == 1 {
+        stroke_rounded(fb, bx - dp(4.0), by - dp(4.0), bw + dp(8.0), bh + dp(8.0), bh / 2 + dp(4.0), dp(2.0), p.focus_ring);
+    }
+    text_center(fb, bx + bw / 2, by + dp(10.0), label, FS_LABEL_L, p.on_secondary, WEIGHT_SEMIBOLD);
+    if open < h {
+        fb[WIDTH * open..WIDTH * h].copy_from_slice(&under[..WIDTH * (h - open)]);
+    }
+}
+
+/// Where to get it: this app does not replace itself.
+fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
+    fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
+    let (w, h) = (dp(520.0), dp(372.0));
+    let (x, y) = ((WIDTH - w) / 2, (HEIGHT - h) / 2);
+    fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
+    stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
+    let cx = WIDTH / 2;
+    let mut ty = y + dp(24.0);
+    text_center(fb, cx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
+    ty += LH_HEADLINE_M + dp(6.0);
+    text_center(fb, cx, ty, "Update it in ProsperoStore on this PS5,", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+    ty += LH_BODY_M;
+    text_center(fb, cx, ty, "or scan the code for the download and what is new.", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+    ty += LH_BODY_M + dp(14.0);
+    let size = dp(184.0);
+    if draw_qr(fb, "https://github.com/mutexfs/nuvio-rs-ps5/releases/latest", cx - size / 2, ty, size) {
+        ty += size + dp(12.0);
+    }
+    text_center(fb, cx, ty, "github.com/mutexfs/nuvio-rs-ps5", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+}
+
 fn draw_trailer(fb: &mut [u32], state: &AppState, p: &Palette) {
     fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
     let link = state.trailer_link();
@@ -4326,8 +4393,14 @@ fn draw_cw_menu(fb: &mut [u32], state: &AppState, p: &Palette) {
     }
 }
 
+const TOAST_MAX_DP: f32 = 700.0;
+#[allow(dead_code)] // for the tests
+pub fn toast_fits(msg: &str) -> bool {
+    text_width_px(msg, FS_BODY_M, WEIGHT_MEDIUM) <= dp(TOAST_MAX_DP)
+}
+
 fn draw_toast(fb: &mut [u32], msg: &str, p: &Palette) {
-    let msg = truncate_fit(msg, FS_BODY_M, WEIGHT_MEDIUM, dp(700.0));
+    let msg = truncate_fit(msg, FS_BODY_M, WEIGHT_MEDIUM, dp(TOAST_MAX_DP));
     let w = text_width_px(&msg, FS_BODY_M, WEIGHT_MEDIUM) + dp(40.0);
     let h = LH_BODY_M + dp(20.0);
     let x = (WIDTH - w) / 2;
@@ -4648,6 +4721,11 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
     } else if state.cw_menu.is_some() {
         items.push((&[Cross], "Select"));
         items.push((&[Circle], "Close"));
+    } else if state.update_info {
+        items.push((&[Circle], "Close"));
+    } else if state.update_focus > 0 {
+        items.push((&[Cross], if state.update_focus == 1 { "How to update" } else { "Dismiss" }));
+        items.push((&[Circle], "Dismiss"));
     } else if state.sidebar_focused && !on_detail {
         items.push((&[Cross], "Open"));
         items.push((&[Circle], "Exit"));
@@ -4659,6 +4737,9 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
                 }
                 if state.focused_watching().is_some() {
                     items.push((&[Options], "Options"));
+                }
+                if state.update_bar().is_some() {
+                    items.push((&[Square], "Dismiss update"));
                 }
                 items.push((&[Triangle], "Search"));
                 items.push((&[Circle], "Menu"));
@@ -4794,7 +4875,7 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
 // ---------------------------------------------------------------------------
 
 const WORDMARK_PNG: &[u8] = include_bytes!("../pkg/assets/app_logo_wordmark.png");
-const ICON_ASSETS: [(&str, &[u8]); 8] = [
+const ICON_ASSETS: [(&str, &[u8]); 10] = [
     ("asset:icon_home", include_bytes!("../pkg/assets/icons/icon_home.png")),
     ("asset:icon_discover", include_bytes!("../pkg/assets/icons/icon_discover.png")),
     ("asset:icon_search", include_bytes!("../pkg/assets/icons/icon_search.png")),
@@ -4803,6 +4884,8 @@ const ICON_ASSETS: [(&str, &[u8]); 8] = [
     ("asset:icon_usenet", include_bytes!("../pkg/assets/icons/icon_usenet.png")),
     ("asset:icon_files", include_bytes!("../pkg/assets/icons/icon_files.png")),
     ("asset:icon_settings", include_bytes!("../pkg/assets/icons/icon_settings.png")),
+    ("asset:icon_update", include_bytes!("../pkg/assets/icons/icon_update.png")),
+    ("asset:icon_close", include_bytes!("../pkg/assets/icons/icon_close.png")),
 ];
 
 pub fn render_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
@@ -4831,10 +4914,14 @@ pub fn render_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
         Screen::Settings => draw_settings(fb, state, images, &p),
         Screen::Account => draw_account(fb, state, images, &p),
     }
+    draw_update_banner(fb, state, images, &p);
     if state.debrid_dialog {
         draw_debrid_dialog(fb, state, &p);
     }
     draw_cw_menu(fb, state, &p);
+    if state.update_info {
+        draw_update_info(fb, state, &p);
+    }
     if state.trailer_open {
         draw_trailer(fb, state, &p);
     }

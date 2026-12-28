@@ -1864,11 +1864,11 @@ int nuvio_player_open(const char *url, int user_id) {
     g_user_id = (user_id >= 0) ? user_id : 0xFF;
 
     if (!url || !url[0]) {
-        set_err("empty url", 0);
+        set_err("the link is empty. Try another one.", 0);
         return -1;
     }
     if (parse_http_url(url, &g_http) != 0) {
-        set_err("only http:// supported", 0);
+        set_err("this kind of link is not supported. Try another one.", 0);
         return -2;
     }
     g_http.content_len = -1;
@@ -1884,12 +1884,12 @@ int nuvio_player_open(const char *url, int user_id) {
         elog(g_err);
         const char *why;
         switch (hrc) {
-            case -401: case -403: why = "the link was refused. Try another one."; break;
+            case -401: case -403: why = "the link was refused or has expired. Try another one."; break;
             case -404: case -410: case -502: why = "the file is not available. Try another one."; break;
             case -415: why = "this upload is packed or locked and cannot be streamed. Try another one."; break;
             case -429: why = "too many requests. Wait a minute and try again."; break;
             default: why = hrc <= -500 ? "the server has a problem. Try another one."
-                         : hrc > -100 ? "no answer from the streaming service."
+                         : hrc > -100 ? "no answer from the streaming service. Restart Nuvio and try again."
                          : "the link did not open. Try another one."; break;
         }
         snprintf(g_err, sizeof(g_err), "%s", why);
@@ -1903,9 +1903,9 @@ int nuvio_player_open(const char *url, int user_id) {
     }
 
     g_avio_buf = (unsigned char *)av_malloc(HTTP_AVIO_BUF_SIZE);
-    if (!g_avio_buf) { set_err("av_malloc avio buf", 0); http_close(&g_http); return -2; }
+    if (!g_avio_buf) { set_err("not enough memory. Restart Nuvio and try again.", 0); http_close(&g_http); return -2; }
     g_avio = avio_alloc_context(g_avio_buf, HTTP_AVIO_BUF_SIZE, 0, &g_http, avio_read_cb, NULL, avio_seek_cb);
-    if (!g_avio) { set_err("avio_alloc_context", 0); av_free(g_avio_buf); g_avio_buf = NULL; http_close(&g_http); return -2; }
+    if (!g_avio) { set_err("not enough memory. Restart Nuvio and try again.", 0); av_free(g_avio_buf); g_avio_buf = NULL; http_close(&g_http); return -2; }
     /* Looking for the length at the end would wait for the whole download. */
     g_growing = strstr(url, "/files/get?") != NULL && strstr(url, "&total=") != NULL;
     g_avio->seekable = g_growing ? 0 : AVIO_SEEKABLE_NORMAL;
@@ -1931,7 +1931,7 @@ int nuvio_player_open(const char *url, int user_id) {
 
     int rc = avformat_open_input(&g_fmt, NULL, NULL, NULL);
     if (rc < 0) {
-        set_err(rc == AVERROR_INVALIDDATA ? "this is not a video the player knows. Try another one." : "the video did not open", rc == AVERROR_INVALIDDATA ? 0 : rc);
+        set_err(rc == AVERROR_INVALIDDATA ? "this is not a video the player knows. Try another one." : "the video did not open. Try another one.", 0);
         {
             char eb[160];
             snprintf(eb, sizeof(eb), "[engine] open failed rc=%d pos=%lld cl=%lld chunked=%d",
@@ -1975,7 +1975,7 @@ int nuvio_player_open(const char *url, int user_id) {
     }
     g_aidx = av_find_best_stream(g_fmt, AVMEDIA_TYPE_AUDIO, -1, g_vidx, NULL, 0);
     if (g_vidx < 0) {
-        set_err("no video stream", g_vidx);
+        set_err("there is no video in this file. Try another one.", 0);
         nuvio_player_close();
         return -4;
     }
@@ -2046,6 +2046,7 @@ int nuvio_player_open(const char *url, int user_id) {
                  g_vcodec_name, evo_vdec_open_result_name(evo_vdec_last_open_result()));
         elog(g_err);
         nuvio_player_close();
+        snprintf(g_err, sizeof(g_err), "the PS5 could not start this video format (%s). Try another one.", g_vcodec_name);
         return -5;
     }
     {

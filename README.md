@@ -91,7 +91,8 @@ python tools/install.py 192.168.1.50 --go    # does it
   When you report a problem, send only `/data/nuvio-rs/nuvio-rs.log`, never the other files.
 - **The two helpers only answer the PS5 itself.** Other devices in your network can't use them, and they refuse servers
   whose certificate isn't valid.
-- **What it contacts by itself:** Nuvio (once you sign in), Cinemeta, TVmaze (cast photos and episode lengths) and your add-ons.
+- **What it contacts by itself:** Nuvio (once you sign in), Cinemeta, TVmaze (cast photos and episode lengths), your add-ons, and
+  GitHub once a day for the newest version number (Settings, About turns that off).
   YouTube and Google's DNS only when you press Trailer.
 - **Known problems:** Arabic and some other scripts show as boxes in subtitles. DTS-HD MA is sent as 7.1 PCM.
 

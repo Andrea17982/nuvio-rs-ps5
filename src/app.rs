@@ -274,6 +274,8 @@ pub enum SettingId {
     SwitchProfile,
     Theme,
     Amoled,
+    MenuSounds,
+    UpdateNotice,
     SubSize,
     SubColor,
     SubBox,
@@ -498,6 +500,23 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
     "About",
 ];
 
+pub const VERSION: &str = "0.14.6";
+/// How often GitHub is asked for the newest version, in seconds.
+pub const UPDATE_EVERY: i64 = 24 * 3600;
+
+/// "v0.14.6" or "0.14.6" as numbers. Anything else is not a version.
+pub fn version_of(text: &str) -> Option<[u32; 3]> {
+    let mut out = [0u32; 3];
+    let mut parts = text.strip_prefix('v').unwrap_or(text).split('.');
+    for n in out.iter_mut() {
+        *n = parts.next().filter(|p| !p.is_empty() && p.len() < 6 && p.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// How loud the menu sounds are, in percent.
+pub const MENU_SOUNDS: [(&str, i32); 3] = [("Off", 0), ("Soft", 50), ("Normal", 100)];
+
 pub struct AppState {
     pub screen: Screen,
     pub previous_screen: Screen,
@@ -507,6 +526,18 @@ pub struct AppState {
 
     pub theme: ThemeId,
     pub oled_true_black: bool,
+    /// Index in `MENU_SOUNDS`.
+    pub menu_sounds: usize,
+    /// The update notice: on or off, the newest version seen, the one that was hidden, last look.
+    pub update_on: bool,
+    pub update_latest: String,
+    pub update_hidden: String,
+    pub update_checked: i64,
+    /// The banner: how far it is open (0..=1000), its focused button (1 get, 2 close), the box with the code.
+    pub update_open: i64,
+    pub update_tick_at: i64,
+    pub update_focus: usize,
+    pub update_info: bool,
 
     // Catalog data (seed + addon metas)
     pub metas: Vec<MetaItem>,
@@ -591,6 +622,8 @@ pub struct AppState {
     pub source_chips: Vec<SourceChip>,
     /// Matches `streams`: the same release is already listed higher up in "All".
     pub stream_dup: Vec<bool>,
+    /// Link of the source that is on top because it was used last.
+    pub stream_pinned: String,
 
     // Add-ons
     pub addons: Vec<AddonRow>,
@@ -701,6 +734,15 @@ impl AppState {
             sidebar_idx: 0,
             theme: ThemeId::White,
             oled_true_black: false,
+            menu_sounds: 1,
+            update_on: true,
+            update_latest: String::new(),
+            update_hidden: String::new(),
+            update_checked: 0,
+            update_open: 0,
+            update_tick_at: 0,
+            update_focus: 0,
+            update_info: false,
             metas,
             home_rows: rows,
             home_row: 0,
@@ -759,6 +801,7 @@ impl AppState {
             stream_filter_idx: 0,
             source_chips: Vec::new(),
             stream_dup: Vec::new(),
+            stream_pinned: String::new(),
             addons: Vec::new(),
             addons_focus: 0,
             addon_input_mode: false,
@@ -989,14 +1032,17 @@ impl AppState {
         self.apply_dv_preference();
         // What cannot play yet goes last, in the same order.
         self.streams.sort_by_key(|s| s.ready < 0);
-        // The source used last for this title comes first, then its kind of release.
+        // The source used last for this title comes first, or for the next episode its kind of release.
+        // Only one of them: the rest stays in the order that was asked for.
+        self.stream_pinned.clear();
         if let Some(last) = self.current_detail_meta().and_then(|m| self.choices.find(&m.id)).cloned() {
             let series = self.current_detail_meta().map_or(false, |m| m.media_type == MediaType::Series);
-            self.streams.sort_by_key(|s| match s.ready >= 0 {
-                true if last.is(s) => 0,
-                true if series && last.like(s) => 1,
-                _ => 2,
-            });
+            let can = |s: &StreamEntry| s.ready >= 0 && (last.is(s) || series && last.like(s));
+            let best = (0..self.streams.len()).filter(|&i| can(&self.streams[i])).min_by_key(|&i| self.streams[i].size_mb.abs_diff(last.size_mb));
+            if let Some(i) = best {
+                self.stream_pinned = self.streams[i].url.clone();
+                self.streams[..=i].rotate_right(1);
+            }
         }
         let mut urls = alloc::collections::BTreeSet::new();
         let mut releases = alloc::collections::BTreeSet::new();
@@ -1267,7 +1313,7 @@ impl AppState {
 
     /// The Continue Watching card with the focus.
     pub fn focused_watching(&self) -> Option<&Entry> {
-        if self.screen != Screen::Home || self.sidebar_focused || self.debrid_dialog {
+        if self.screen != Screen::Home || self.sidebar_focused || self.debrid_dialog || self.update_focus > 0 || self.update_info {
             return None;
         }
         let row = self.home_rows.get(self.home_row).filter(|r| r.key == "continue-watching")?;
@@ -1838,6 +1884,103 @@ impl AppState {
         }
     }
 
+    /// The newest version, when it is newer than this one.
+    pub fn newer_version(&self) -> Option<&str> {
+        let new = version_of(&self.update_latest)?;
+        (self.update_on && new > version_of(VERSION)?).then_some(self.update_latest.as_str())
+    }
+
+    /// The version in the banner on Home, until it is dismissed.
+    pub fn update_bar(&self) -> Option<&str> {
+        self.newer_version().filter(|&v| self.screen == Screen::Home && v != self.update_hidden)
+    }
+
+    /// Slides the banner in (300 ms) or out (240 ms). True while it moves.
+    pub fn update_tick(&mut self, now_ms: i64) -> bool {
+        let dt = (now_ms - self.update_tick_at).clamp(0, 50);
+        self.update_tick_at = now_ms;
+        if self.screen != Screen::Home {
+            return false;
+        }
+        let to = if self.update_bar().is_some() { self.update_open + dt * 1000 / 300 } else { self.update_open - dt * 1000 / 240 }.clamp(0, 1000);
+        let moved = to != self.update_open;
+        self.update_open = to;
+        moved
+    }
+
+    fn update_dismiss(&mut self) {
+        self.update_hidden = self.update_latest.clone();
+        self.update_focus = 0;
+        self.settings_dirty = true;
+    }
+
+    /// Up from the first row reaches the banner; Square closes it from anywhere on Home.
+    fn handle_update_banner(&mut self, key: NavKey) -> bool {
+        if self.update_info {
+            if matches!(key, NavKey::Back | NavKey::Select) {
+                self.update_info = false;
+            }
+            return true;
+        }
+        if self.update_bar().is_none() {
+            self.update_focus = 0;
+            return false;
+        }
+        match (self.update_focus, key) {
+            (_, NavKey::TracksShortcut) => self.update_dismiss(),
+            (0, NavKey::Up) if !self.sidebar_focused && self.home_row == 0 => self.update_focus = 2,
+            (0, _) => return false,
+            (_, NavKey::Left) => self.update_focus = 1,
+            (_, NavKey::Right) => self.update_focus = 2,
+            (_, NavKey::Down) => self.update_focus = 0,
+            (1, NavKey::Select) => self.update_info = true,
+            (_, NavKey::Select | NavKey::Back) => self.update_dismiss(),
+            (_, NavKey::Up) => {}
+            _ => {
+                self.update_focus = 0;
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn update_due(&self, now: i64) -> bool {
+        self.update_on && (now - self.update_checked >= UPDATE_EVERY || now < self.update_checked)
+    }
+
+    /// GitHub's answer about the newest release. Only a plain version number is taken from it.
+    pub fn update_answer(&mut self, body: &[u8], now: i64) {
+        self.update_checked = now;
+        self.settings_dirty = true;
+        let tag = json::parse_bytes(body).ok().and_then(|v| v.get("tag_name").and_then(Value::as_str).map(String::from)).unwrap_or_default();
+        if version_of(&tag).is_some() {
+            self.update_latest = String::from(tag.trim_start_matches('v'));
+        }
+    }
+
+    /// Changes whenever a button moved something: at the end of a list it stays quiet.
+    pub fn focus_mark(&self) -> u64 {
+        let opt = |v: Option<usize>| v.map_or(0, |i| i + 1);
+        let parts = [
+            self.screen as usize, self.update_hidden.len(), self.update_focus, self.update_info as usize, self.sidebar_focused as usize, self.sidebar_collapsed as usize, self.sidebar_idx,
+            self.home_row, self.home_col, self.hero_idx,
+            self.discover_type_filter, self.discover_genre_idx, self.discover_filter_focus as usize, self.discover_filter_idx,
+            self.discover_catalog_idx, self.discover_idx, self.discover_open as usize, self.discover_option,
+            self.files.idx, self.files.items.len(),
+            self.search_full as usize, self.search_row, self.search_rows.get(self.search_row).map_or(0, |r| r.col), self.search_moved as usize, opt(self.recent_focus), self.search_query.len(), self.search_kb_idx,
+            self.detail_meta_idx, self.detail_season as usize, self.detail_episode_idx, self.detail_action_idx, self.detail_section as usize,
+            self.detail_cast_idx, self.detail_tab, self.detail_more_idx, self.detail_scroll, self.trailer_open as usize,
+            self.library_type, self.library_sort, self.library_idx, opt(self.library_filter),
+            self.stream_idx, self.sort_order as usize, self.stream_filter_idx,
+            self.addons_focus, self.addon_input_mode as usize, self.addon_kb_idx, self.addon_shift as usize, self.addon_url_input.len(),
+            self.usenet_focus, self.usenet_cfg.tls as usize, self.usenet_cfg.conns as usize, self.settings_category, self.settings_focus, self.settings_dirty as usize,
+            self.audio_delay, self.net_conns as usize, self.buffer_idx, self.start_buffer_idx,
+            self.debrid_dialog as usize, self.cw_menu.as_ref().map_or(0, |m| m.1 + 1),
+            self.account_focus, self.account_picking as usize, self.account_confirm as usize, self.pin_open as usize, self.pin.len(), self.pin_key,
+        ];
+        parts.iter().fold(1469598103934665603, |h, &v| (h ^ v as u64).wrapping_mul(1099511628211))
+    }
+
     pub fn handle_key(&mut self, key: NavKey) -> AppAction {
         if self.debrid_dialog {
             return self.handle_debrid_dialog(key);
@@ -1849,6 +1992,9 @@ impl AppState {
             if matches!(key, NavKey::Back | NavKey::Select) {
                 self.trailer_open = false;
             }
+            return AppAction::None;
+        }
+        if self.handle_update_banner(key) {
             return AppAction::None;
         }
         if self.screen == Screen::Account {
@@ -2844,6 +2990,7 @@ impl AppState {
                 row(Id::SubColor, Choice, "Subtitle text color", "Netflix default is white", String::from(SUBTITLE_COLOR_LABELS[self.sub_color_idx % SUBTITLE_COLOR_LABELS.len()])),
                 row(Id::SubBox, Toggle(self.sub_style.bg_box_opacity > 0), "Subtitle background box", "Netflix default is a fully transparent box", none()),
                 row(Id::SubShadow, Toggle(self.sub_style.shadow_offset_px > 0), "Subtitle drop shadow", "Soft dark shadow behind subtitle text", none()),
+                row(Id::MenuSounds, Choice, "Menu sounds", "Short sounds when you move, select or go back. Never during a video", String::from(MENU_SOUNDS[self.menu_sounds % MENU_SOUNDS.len()].0)),
             ],
             2 => alloc::vec![
                 row(Id::Info, Info, "Home layout", "Large hero with poster rows", String::from("Modern")),
@@ -2887,7 +3034,9 @@ impl AppState {
                 row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
             ],
             _ => alloc::vec![
-                row(Id::Info, Info, "Version", "Native PS5 client", String::from("v0.14.5")),
+                row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Get it from ProsperoStore or GitHub" } else { "Native PS5 client" }, format!("v{}", VERSION)),
+                row(Id::UpdateNotice, Toggle(self.update_on), "Tell me about updates", "Asks GitHub for the newest version once a day. Sends nothing about you", none()),
+                row(Id::Info, Info, "Report a problem", "Send your firmware and /data/nuvio-rs/nuvio-rs.log, no other files", String::from("github.com/mutexfs/nuvio-rs-ps5")),
                 row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA98787")),
                 row(Id::Info, Info, "Renderer", "Inter font and GPU video output", String::from("1080p UI, 4K HDR player")),
             ],
@@ -2969,6 +3118,8 @@ impl AppState {
         match id {
             SettingId::Theme => self.theme = self.theme.next(),
             SettingId::Amoled => self.oled_true_black = !self.oled_true_black,
+            SettingId::UpdateNotice => self.update_on = !self.update_on,
+            SettingId::MenuSounds => self.menu_sounds = (self.menu_sounds + 1) % MENU_SOUNDS.len(),
             SettingId::SubSize => {
                 self.sub_preset = self.sub_preset.next();
                 self.sub_style = self.sub_style.with_preset(self.sub_preset);
@@ -3041,6 +3192,11 @@ impl AppState {
         json::to_string(&json::object(&[
             ("theme", json::s(self.theme.label())),
             ("amoled", json::boolean(self.oled_true_black)),
+            ("menu_sounds", n(self.menu_sounds)),
+            ("update_notice", json::boolean(self.update_on)),
+            ("update_latest", json::s(&self.update_latest)),
+            ("update_hidden", json::s(&self.update_hidden)),
+            ("update_checked", json::num(self.update_checked as f64)),
             ("sub_size", json::s(self.sub_preset.label())),
             ("sub_color", n(self.sub_color_idx)),
             ("sub_box", json::boolean(self.sub_style.bg_box_opacity > 0)),
@@ -3106,6 +3262,12 @@ impl AppState {
             self.recent_searches = list.iter().filter_map(Value::as_str).take(MAX_RECENT_SEARCHES).map(String::from).collect();
         }
         self.oled_true_black = flag("amoled", self.oled_true_black);
+        self.update_on = flag("update_notice", true);
+        let version = |k: &str| v.get(k).and_then(Value::as_str).filter(|t| version_of(t).is_some()).map(String::from).unwrap_or_default();
+        self.update_latest = version("update_latest");
+        self.update_hidden = version("update_hidden");
+        self.update_checked = v.get("update_checked").and_then(Value::as_f64).unwrap_or(0.0) as i64;
+        self.menu_sounds = num("menu_sounds").filter(|&i| i < MENU_SOUNDS.len()).unwrap_or(self.menu_sounds);
         self.seen_sign_in = flag("seen_sign_in", false);
         if let Some(i) = num("sub_color").filter(|&i| i < SUBTITLE_COLORS.len()) {
             self.sub_color_idx = i;

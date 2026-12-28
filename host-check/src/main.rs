@@ -698,6 +698,38 @@ fn test_random_buttons() {
         gfx::draw_spinner(&mut fb, 960, 540, 64, ms, 0xFFFF_FFFF);
     }
     println!("PASS random buttons");
+
+    // Menu sounds: a direction makes a sound when, and only when, the picture changes.
+    let (mut heard, mut quiet, mut wrong) = (0, 0, 0);
+    let screens = [Screen::Home, Screen::Discover, Screen::Search, Screen::Detail, Screen::Streams, Screen::Addons, Screen::UsenetSetup, Screen::Settings, Screen::Library, Screen::Files];
+    let mut old = vec![0u32; gfx::WIDTH * gfx::HEIGHT];
+    for scr in screens {
+        let mut st = AppState::new();
+        st.focus_screen(scr);
+        st.screen = scr;
+        st.sidebar_focused = false;
+        gfx::render_app(&mut old, &st, &mut images);
+        for step in 0..60 {
+            let k = [NavKey::Right, NavKey::Down, NavKey::Up, NavKey::Left, NavKey::NextPage, NavKey::Down, NavKey::PrevPage][rnd(7)];
+            let before = st.focus_mark();
+            let action = st.handle_key(k);
+            let sound = action != AppAction::None || st.focus_mark() != before;
+            st.settings_dirty = false;
+            st.toast.clear();
+            gfx::render_app(&mut fb, &st, &mut images);
+            let seen = fb != old;
+            if seen && !sound {
+                wrong += 1;
+                println!("NO SOUND {:?} step {} {:?}", scr, step, k);
+            }
+            if sound { heard += 1 } else { quiet += 1 }
+            old.copy_from_slice(&fb);
+        }
+    }
+    println!("menu sounds: {} heard, {} quiet", heard, quiet);
+    assert_eq!(wrong, 0, "something moved without a sound");
+    assert!(heard > 100 && quiet > 20);
+    println!("PASS menu sounds follow the focus");
 }
 
 fn test_account_watch() {
@@ -800,6 +832,77 @@ fn test_live_sources() {
     assert_eq!(choices::parse(choices::to_json(&both).as_bytes()), both);
     assert!(!choices::to_json(&both).contains("http") && !st.choices.set(both[0].clone()));
     println!("PASS live sources");
+
+    // Next episode of a show: one source like last time, then strictly by size.
+    let mut st = AppState::new();
+    st.settings_prefer_dv = false;
+    st.screen = app::Screen::Streams;
+    st.detail_meta_idx = st.metas.iter().position(|m| m.media_type == models::MediaType::Series).expect("a show");
+    let id = st.current_detail_meta().unwrap().id.clone();
+    let mut e1 = mk("", "Show.S01E03.1080p.WEB-GRP", 3500);
+    e1.name = "T".into();
+    st.choices.set(Choice::new(&id, &e1));
+    st.begin_sources(["U", "T"].iter().map(|s| s.to_string()).collect());
+    st.source_result(1, Some(vec![mk("http://t/1", "Show.S01E04.1080p.WEB-GRP", 3880), mk("http://t/2", "Show.S01E04.1080p.WEB-GRP", 3520), mk("http://t/3", "Show.S01E04.1080p.WEB-GRP", 3140)]));
+    st.source_result(0, Some(vec![mk("http://u/1", "Show.S01E04.2160p.DV-FRESH", 9510), mk("http://u/2", "Show.S01E04.720p-X", 900)]));
+    let sizes: Vec<u64> = st.filtered_stream_indices().iter().map(|&i| st.streams[i].size_mb).collect();
+    assert_eq!(sizes, [3520, 9510, 3880, 3140, 900]);
+    assert_eq!(st.stream_pinned, "http://t/2");
+    println!("PASS one source like last time, the rest by size");
+
+    // The update notice.
+    assert!(include_str!("../../src/main.rs").contains(&format!("v{} booted", app::VERSION)));
+    let v = app::version_of(app::VERSION).unwrap();
+    assert!(include_str!("../../pkg/PPSA98787/sce_sys/param.json").contains(&format!("\"{:02}.{:03}.{:03}\"", v[0] + 1, v[1], v[2])));
+    assert_eq!(app::version_of("v1.20.3"), Some([1, 20, 3]));
+    for bad in ["", "v", "1.2", "1.2.3.4", "1.2.x", "1.2.3-beta", "9999999.1.1", "1..2", "+1.2.3"] {
+        assert_eq!(app::version_of(bad), None, "{}", bad);
+    }
+    let mut st = AppState::new();
+    st.sidebar_focused = false;
+    assert!(st.update_due(1_800_000_000) && st.update_bar().is_none());
+    st.update_answer(b"{\"tag_name\":\"v0.0.9\"}", 1_800_000_000);
+    assert!(st.update_bar().is_none() && !st.update_due(1_800_000_100) && st.update_due(1_800_086_400));
+    st.update_answer(b"{\"tag_name\":\"v99.1.0\"}", 1_800_000_000);
+    assert_eq!(st.update_bar(), Some("99.1.0"));
+    for junk in [&b"<html>"[..], b"{\"tag_name\":\"visit evil.example\"}", b"{}"] {
+        st.update_answer(junk, 1_800_000_000);
+        assert_eq!(st.update_bar(), Some("99.1.0"));
+    }
+    let mut back = AppState::new();
+    back.sidebar_focused = false;
+    back.apply_settings_json(st.settings_to_json().as_bytes());
+    assert_eq!((back.update_bar(), back.update_checked), (Some("99.1.0"), 1_800_000_000));
+    // It slides in, and is reached with Up from the first row.
+    for ms in 0..40 {
+        st.update_tick(1000 + ms * 10);
+    }
+    assert!(st.update_open == 1000 && !st.update_tick(1400));
+    st.home_row = 0;
+    let col = st.home_col;
+    st.handle_key(NavKey::Up);
+    assert_eq!(st.update_focus, 2);
+    st.handle_key(NavKey::Left);
+    st.handle_key(NavKey::Select);
+    assert!(st.update_info && st.update_focus == 1);
+    st.handle_key(NavKey::Back);
+    st.handle_key(NavKey::Down);
+    assert!(!st.update_info && st.update_focus == 0 && st.home_row == 0 && st.home_col == col && st.update_bar().is_some());
+    // Close, Circle and Square all dismiss it, for this version only.
+    for keys in [&[NavKey::Up, NavKey::Select][..], &[NavKey::Up, NavKey::Back], &[NavKey::TracksShortcut]] {
+        st.update_hidden.clear();
+        keys.iter().for_each(|&k| { st.handle_key(k); });
+        assert!(st.update_bar().is_none() && st.newer_version().is_some() && st.update_focus == 0 && !st.sidebar_focused);
+    }
+    for ms in 0..40 {
+        st.update_tick(2000 + ms * 10);
+    }
+    assert_eq!(st.update_open, 0);
+    st.update_answer(b"{\"tag_name\":\"v99.1.1\"}", 1_800_000_000);
+    assert!(st.update_bar().is_some()); // the next one is shown again
+    st.update_on = false;
+    assert!(st.update_bar().is_none() && !st.update_due(1_900_000_000));
+    println!("PASS update notice");
 }
 
 fn run_tests() {
@@ -1546,6 +1649,16 @@ fn render_previews() {
     save_png("/work/previews/usenet_setup.png", &fb);
     println!("rendered /work/previews/usenet_setup.png");
 
+    state.screen = Screen::Home;
+    state.update_latest = String::from("0.99.0");
+    for (open, focus, info, name) in [(1000, 0, false, "home_update"), (1000, 2, false, "home_update_close"), (1000, 1, false, "home_update_get"), (250, 0, false, "home_update_slide"), (1000, 1, true, "home_update_info")] {
+        (state.update_open, state.update_focus, state.update_info) = (open, focus, info);
+        gfx::render_app(&mut fb, &state, &mut images);
+        save_png(&format!("/work/previews/{}.png", name), &fb);
+    }
+    (state.update_open, state.update_focus, state.update_info) = (0, 0, false);
+    state.update_latest.clear();
+
     // Settings (Horizon tabs + Appearance with live Netflix-style subtitle preview).
     state.screen = Screen::Settings;
     state.settings_category = 1;
@@ -1579,6 +1692,17 @@ fn render_previews() {
     save_png("/work/previews/torbox_dialog.png", &fb);
     state.debrid_auth = None;
     state.debrid_dialog = false;
+    // Every reason the player gives must fit in the message box.
+    let mut cut = 0;
+    for part in include_str!("../../pkg/nuvio_engine.c").split('"').filter(|t| t.ends_with("ry another one.") || t.ends_with("ry again.")) {
+        let msg = format!("Could not play this source: {}", part.replace("%s", "mpeg2video"));
+        if !gfx::toast_fits(&msg) {
+            println!("TOO LONG {}", msg);
+            cut += 1;
+        }
+    }
+    assert_eq!(cut, 0, "messages are cut off");
+    println!("PASS player messages fit");
     state.toast = String::from("This source is not ready on TorBox. Try another one.");
     gfx::render_app(&mut fb, &state, &mut images);
     save_png("/work/previews/toast.png", &fb);

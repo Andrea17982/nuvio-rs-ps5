@@ -47,6 +47,8 @@ pub enum Slot {
     Detail,
     /// How long its episodes are.
     Lengths,
+    /// The newest version of Nuvio RS.
+    Update,
 }
 
 pub enum Got {

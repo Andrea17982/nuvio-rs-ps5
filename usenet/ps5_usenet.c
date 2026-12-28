@@ -47,7 +47,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.6.5"
+#define UN_VERSION      "0.6.6"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -982,22 +982,16 @@ static int send_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
-static void send_json_cors(int cfd, int code, const char *status, const char *json) {
+static void send_json(int cfd, int code, const char *status, const char *json) {
     char hdr[512];
     int n = snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: application/json; charset=utf-8\r\n"
-        "Access-Control-Allow-Origin: *\r\n"
-        "Access-Control-Allow-Headers: *\r\n"
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n",
         code, status, strlen(json));
     send_all_fd(cfd, hdr, (size_t)n);
     send_all_fd(cfd, json, strlen(json));
-}
-
-static void send_json(int cfd, int code, const char *status, const char *json) {
-    send_json_cors(cfd, code, status, json);
 }
 
 /* ---------- Minimal HTTP/HTTPS GET with redirects (for Newznab & NZB fetch) ---------- */
@@ -1401,16 +1395,9 @@ static void *handle_client(void *arg) {
         un_log("req %s %s", method, target);
     }
 
-    /* Handle CORS preflight cleanly for Nuvio Pro web UI */
+    /* Web pages of other programs get no access. */
     if (strcmp(method, "OPTIONS") == 0) {
-        const char *pre =
-            "HTTP/1.1 204 No Content\r\n"
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: *\r\n"
-            "Content-Length: 0\r\n"
-            "Connection: close\r\n\r\n";
-        send_all_fd(cfd, pre, strlen(pre));
+        send_json(cfd, 405, "Method Not Allowed", "{\"error\":\"method not allowed\"}");
         close(cfd);
         return NULL;
     }
@@ -1452,7 +1439,7 @@ static void *handle_client(void *arg) {
             "\"types\":[\"movie\",\"series\"],"
             "\"idPrefixes\":[\"tt\"],"
             "\"catalogs\":[]}";
-        send_json_cors(cfd, 200, "OK", manifest);
+        send_json(cfd, 200, "OK", manifest);
         close(cfd);
         return NULL;
     }
@@ -1482,13 +1469,13 @@ static void *handle_client(void *arg) {
         UsenetConfig cfg;
         pthread_mutex_lock(&g_cfg_mu); cfg = g_cfg; pthread_mutex_unlock(&g_cfg_mu);
         if (!imdb_digits[0] || cfg.indexer_count == 0) {
-            send_json_cors(cfd, 200, "OK", "{\"streams\":[]}");
+            send_json(cfd, 200, "OK", "{\"streams\":[]}");
             close(cfd);
             return NULL;
         }
 
         NzbResult *found = (NzbResult *)calloc(UN_MAX_FOUND, sizeof(NzbResult));
-        if (!found) { send_json_cors(cfd, 500, "Err", "{\"streams\":[]}"); close(cfd); return NULL; }
+        if (!found) { send_json(cfd, 500, "Err", "{\"streams\":[]}"); close(cfd); return NULL; }
         int total_found = 0;
         ShowInfo show;
         memset(&show, 0, sizeof(show));
@@ -1535,7 +1522,7 @@ static void *handle_client(void *arg) {
         }
 
         char *resp = (char *)malloc(65536);
-        if (!resp) { free(found); send_json_cors(cfd, 500, "Err", "{\"streams\":[]}"); close(cfd); return NULL; }
+        if (!resp) { free(found); send_json(cfd, 500, "Err", "{\"streams\":[]}"); close(cfd); return NULL; }
         size_t off = (size_t)snprintf(resp, 65536, "{\"streams\":[");
         for (int i = 0; i < total_found && off + 1024 < 65536; i++) {
             char tok[24];
@@ -1557,7 +1544,7 @@ static void *handle_client(void *arg) {
                 i > 0 ? "," : "", found[i].indexer, etitle, gb, UN_PORT, tok);
         }
         snprintf(resp + off, 65536 - off, "]}");
-        send_json_cors(cfd, 200, "OK", resp);
+        send_json(cfd, 200, "OK", resp);
         free(resp);
         free(found);
         close(cfd);
@@ -1582,7 +1569,7 @@ static void *handle_client(void *arg) {
             char redir[256];
             int rn = snprintf(redir, sizeof(redir),
                 "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/stream/%s\r\n"
-                "Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "Content-Length: 0\r\nConnection: close\r\n\r\n",
                 UN_PORT, cached_id);
             send_all_fd(cfd, redir, (size_t)rn);
             close(cfd);
@@ -1648,7 +1635,7 @@ static void *handle_client(void *arg) {
         char redir[256];
         int rn = snprintf(redir, sizeof(redir),
             "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/stream/%s\r\n"
-            "Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "Content-Length: 0\r\nConnection: close\r\n\r\n",
             UN_PORT, nid);
         send_all_fd(cfd, redir, (size_t)rn);
         close(cfd);

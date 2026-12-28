@@ -74,6 +74,7 @@ clang-18 "${TFLAGS[@]}" -std=c11 -c /work/pkg/nuvio_engine.c -o "${BUILD}/obj/nu
 clang-18 "${TFLAGS[@]}" -std=c11 -Wall -c /work/pkg/bs_packer.c -o "${BUILD}/obj/bs_packer.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -fno-strict-aliasing -I/work/pkg -c /work/pkg/nuvio_font.c -o "${BUILD}/obj/nuvio_font.o"
 clang-18 "${TFLAGS[@]}" -std=c11 -fno-strict-aliasing -I/work/pkg -c /work/pkg/nuvio_image.c -o "${BUILD}/obj/nuvio_image.o"
+clang-18 "${TFLAGS[@]}" -std=c11 -Wall -c /work/pkg/nuvio_sfx.c -o "${BUILD}/obj/nuvio_sfx.o"
 WEBP=/work/pkg/third_party/libwebp
 WEBP_OBJS=()
 for src in "${WEBP}"/src/dec/*.c "${WEBP}"/src/dsp/*.c "${WEBP}"/src/utils/*.c; do
@@ -149,6 +150,7 @@ for s in "${PRX_STUBS[@]}"; do STUB_ARGS+=(--stub "${s}"); done
   "${BUILD}/obj/evo_shims.o" \
   "${BUILD}/obj/nuvio_font.o" \
   "${BUILD}/obj/nuvio_image.o" \
+  "${BUILD}/obj/nuvio_sfx.o" \
   "${WEBP_OBJS[@]}" \
   "${BUILD}/obj/nuvio_engine.o" \
   "${BUILD}/obj/bs_packer.o" \
