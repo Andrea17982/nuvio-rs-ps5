@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::app::{AppState, DetailSection, Screen, SettingKind, ShiftState, SidebarItem, kb_span, KB_COLS, SEARCH_KB, URL_KB};
+use crate::app::{AppState, DetailSection, Screen, SettingKind, ShiftState, SidebarItem, UpdateStage, kb_span, KB_COLS, SEARCH_KB, URL_KB};
 use crate::font::{
     draw_text_shadow_weight, draw_text_weight, line_height_px, text_width_px, WEIGHT_BOLD,
     WEIGHT_MEDIUM, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
@@ -3492,7 +3492,7 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     let tx = pad + dp(40.0);
     let ty = (h - LH_TITLE_M - dp(2.0) - LH_BODY_S) / 2;
     text(fb, tx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_TITLE_M, p.text_primary, WEIGHT_SEMIBOLD);
-    text(fb, tx, ty + LH_TITLE_M + dp(2.0), "Update available", FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
+    text(fb, tx, ty + LH_TITLE_M + dp(2.0), if state.update_stage == UpdateStage::Ready { "Close Nuvio to install it" } else { "Update available" }, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
 
     let (r, cy) = (dp(22.0), h / 2);
     let cx = WIDTH - pad - r;
@@ -3503,7 +3503,7 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     }
     icon_art(fb, images, "asset:icon_close", cx - dp(11.0), cy - dp(11.0), dp(22.0), if on { p.on_secondary } else { p.text_primary });
 
-    let label = "How to update";
+    let label = state.update_label();
     let bw = text_width_px(label, FS_LABEL_L, WEIGHT_SEMIBOLD) + dp(36.0);
     let bh = LH_LABEL_L + dp(20.0);
     let (bx, by) = (cx - r - dp(12.0) - bw, (h - bh) / 2);
@@ -3517,10 +3517,11 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     }
 }
 
-/// Where to get it: this app does not replace itself.
+/// Downloads the new version and says when to close the app. Without that: where to get it.
 fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
     fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
-    let (w, h) = (dp(520.0), dp(372.0));
+    let failed = matches!(state.update_stage, UpdateStage::Failed(_));
+    let (w, h) = (dp(520.0), if failed { dp(396.0) } else { dp(196.0) });
     let (x, y) = ((WIDTH - w) / 2, (HEIGHT - h) / 2);
     fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
     stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
@@ -3528,15 +3529,39 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
     let mut ty = y + dp(24.0);
     text_center(fb, cx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     ty += LH_HEADLINE_M + dp(6.0);
-    text_center(fb, cx, ty, "Update it in ProsperoStore on this PS5,", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
-    ty += LH_BODY_M;
-    text_center(fb, cx, ty, "or scan the code for the download and what is new.", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
-    ty += LH_BODY_M + dp(14.0);
-    let size = dp(184.0);
-    if draw_qr(fb, "https://github.com/mutexfs/nuvio-rs-ps5/releases/latest", cx - size / 2, ty, size) {
-        ty += size + dp(12.0);
+    let mut line = |fb: &mut [u32], t: &str| {
+        text_center(fb, cx, ty, t, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+        ty += LH_BODY_M;
+    };
+    match &state.update_stage {
+        UpdateStage::Failed(why) => {
+            line(fb, why);
+            line(fb, "Update it in ProsperoStore, or scan the code.");
+            ty += dp(14.0);
+            let size = dp(184.0);
+            if draw_qr(fb, "https://github.com/mutexfs/nuvio-rs-ps5/releases/latest", cx - size / 2, ty, size) {
+                ty += size + dp(12.0);
+            }
+            text_center(fb, cx, ty, "github.com/mutexfs/nuvio-rs-ps5", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+        }
+        UpdateStage::Ready => {
+            line(fb, "The update is ready.");
+            line(fb, "Close Nuvio to install it, wait 5 seconds, then open it again.");
+            line(fb, "Your login and settings stay.");
+        }
+        UpdateStage::Idle | UpdateStage::Working(_) => {
+            let done = if let UpdateStage::Working(n) = state.update_stage { n.min(100) as usize } else { 0 };
+            line(fb, &if done < 100 { format!("Downloading  {} %", done) } else { String::from("Checking the download") });
+            ty += dp(12.0);
+            let (bx, bw, bh) = (x + dp(40.0), w - dp(80.0), dp(8.0));
+            fill_rounded(fb, bx, ty, bw, bh, bh / 2, p.background_card);
+            if done > 0 {
+                fill_rounded(fb, bx, ty, (bw * done / 100).max(bh), bh, bh / 2, p.secondary);
+            }
+            ty += bh + dp(14.0);
+            text_center(fb, cx, ty, "You can close this and go on. The download continues.", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+        }
     }
-    text_center(fb, cx, ty, "github.com/mutexfs/nuvio-rs-ps5", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
 }
 
 fn draw_trailer(fb: &mut [u32], state: &AppState, p: &Palette) {
@@ -4722,9 +4747,14 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
         items.push((&[Cross], "Select"));
         items.push((&[Circle], "Close"));
     } else if state.update_info {
-        items.push((&[Circle], "Close"));
+        match state.update_stage {
+            UpdateStage::Ready => items.push((&[Cross], "Close Nuvio")),
+            UpdateStage::Failed(_) => items.push((&[Cross], "Try again")),
+            _ => {}
+        }
+        items.push((&[Circle], if state.update_stage == UpdateStage::Ready { "Later" } else { "Close" }));
     } else if state.update_focus > 0 {
-        items.push((&[Cross], if state.update_focus == 1 { "How to update" } else { "Dismiss" }));
+        items.push((&[Cross], if state.update_focus == 1 { state.update_label() } else { "Dismiss" }));
         items.push((&[Circle], "Dismiss"));
     } else if state.sidebar_focused && !on_detail {
         items.push((&[Cross], "Open"));

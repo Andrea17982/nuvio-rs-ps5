@@ -1,4 +1,4 @@
-//! nuvio-rs v0.14.7 — Nuvio Android TV port for PS5 (PPSA98787).
+//! nuvio-rs v0.14.8 — Nuvio Android TV port for PS5 (PPSA98787).
 //! Native Rust UI (no browser) backed by the verified EVO AGC GPU 4K HDR10/DV
 //! player, libSceVideodec2 hardware decode, FFmpeg/libdav1d, and libSceAudioOut.
 
@@ -1070,6 +1070,12 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 changed |= n > 0;
                 log_bytes(fd, format!("[nuvio-rs] episode lengths: {} known, {} filled in", list.len(), n).as_bytes());
             }
+            (Slot::Update, got) if done.idx == 1 => {
+                state.update_progress(if let Got::Bytes(b) = &got { Some(b) } else { None });
+                if !matches!(state.update_stage, app::UpdateStage::Working(_)) {
+                    log_bytes(fd, format!("[nuvio-rs] update: {:?}", state.update_stage).as_bytes());
+                }
+            }
             (Slot::Update, got) => {
                 // Without an answer it is tried again at the next start.
                 if let Got::Bytes(body) = got {
@@ -1274,6 +1280,15 @@ fn handle_action(
     match action {
         AppAction::None => None,
         AppAction::ExitApp => None,
+        AppAction::UpdateStart => {
+            let version = state.update_latest.clone();
+            log_bytes(fd, format!("[nuvio-rs] update to {} started", version).as_bytes());
+            state.update_asked = unsafe { nuvio_now_ms() };
+            bg::submit(Slot::Update, 0, 1, false, Box::new(move || {
+                if net::start_update(&version, app::VERSION) { Got::Bytes(b"{\"state\":\"download\"}".to_vec()) } else { Got::Failed }
+            }));
+            None
+        }
         AppAction::LoadDetailMeta => {
             if !state.start_over {
                 request_detail(state, store);
@@ -3143,6 +3158,13 @@ fn run_interactive_ui(
             }
             dirty |= pump_background(fd, state, feeds, store, acc);
             dirty |= state.update_tick(nuvio_now_ms());
+            if matches!(state.update_stage, app::UpdateStage::Working(_)) && nuvio_now_ms() - state.update_asked > 700 {
+                state.update_asked = nuvio_now_ms();
+                bg::submit(Slot::Update, 0, 1, false, Box::new(|| match net::get(net::STREAMBUF_PORT, "/update", &[], 5, 4096) {
+                    Some(r) if r.ok() => Got::Bytes(r.body),
+                    _ => Got::Failed,
+                }));
+            }
             if let Some(step) = feeds.debrid_step.take() {
                 if state.debrid_auth.is_some() {
                     dirty |= debrid_answer(fd, state, dcfg, step);
@@ -3310,7 +3332,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         log_bytes(
             fd,
             format!(
-                "[nuvio-rs] v0.14.7 booted (metas={} addons={} theme={})",
+                "[nuvio-rs] v0.14.8 booted (metas={} addons={} theme={})",
                 state.metas.len(),
                 store.addons.len(),
                 state.theme.label()
@@ -3397,7 +3419,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
             log_bytes(
                 fd,
                 format!(
-                    "[nuvio-rs] headless v0.14.7 rendered {}/{} screens ok (metas={} streams={})",
+                    "[nuvio-rs] headless v0.14.8 rendered {}/{} screens ok (metas={} streams={})",
                     8,
                     8,
                     state.metas.len(),

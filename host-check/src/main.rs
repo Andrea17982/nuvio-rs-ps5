@@ -1025,8 +1025,19 @@ fn test_live_sources() {
     st.handle_key(NavKey::Up);
     assert_eq!(st.update_focus, 2);
     st.handle_key(NavKey::Left);
-    st.handle_key(NavKey::Select);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::UpdateStart);
     assert!(st.update_info && st.update_focus == 1);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::None); // not twice
+    st.update_progress(Some(b"{\"state\":\"download\",\"percent\":40}"));
+    assert_eq!(st.update_stage, app::UpdateStage::Working(40));
+    st.update_progress(Some(b"{\"state\":\"failed\",\"error\":\"signature\"}"));
+    assert!(matches!(st.update_stage, app::UpdateStage::Failed(_)));
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::UpdateStart);
+    st.update_progress(None);
+    assert!(matches!(st.update_stage, app::UpdateStage::Failed(_)));
+    st.update_progress(Some(b"{\"state\":\"ready\"}"));
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::ExitApp);
+    st.update_stage = app::UpdateStage::Idle;
     st.handle_key(NavKey::Back);
     st.handle_key(NavKey::Down);
     assert!(!st.update_info && st.update_focus == 0 && st.home_row == 0 && st.home_col == col && st.update_bar().is_some());
@@ -1800,6 +1811,12 @@ fn render_previews() {
         gfx::render_app(&mut fb, &state, &mut images);
         save_png(&format!("/work/previews/{}.png", name), &fb);
     }
+    for (stage, name) in [(app::UpdateStage::Working(42), "home_update_load"), (app::UpdateStage::Ready, "home_update_ready"), (app::UpdateStage::Failed("The download is damaged or not genuine. Nothing was changed."), "home_update_failed")] {
+        (state.update_open, state.update_focus, state.update_info, state.update_stage) = (1000, 1, true, stage);
+        gfx::render_app(&mut fb, &state, &mut images);
+        save_png(&format!("/work/previews/{}.png", name), &fb);
+    }
+    state.update_stage = app::UpdateStage::Idle;
     (state.update_open, state.update_focus, state.update_info) = (0, 0, false);
     state.update_latest.clear();
 

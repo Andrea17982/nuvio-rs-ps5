@@ -48,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.7.5"
+#define SB_VERSION        "0.8.0"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -1884,6 +1884,8 @@ static int header_is_local(const char *hdr, const char *name) {
     return 1; /* not sent */
 }
 
+#include "update.h"
+
 static void *handle_client(void *arg) {
     int cfd = *(int *)arg;
     free(arg);
@@ -1944,6 +1946,11 @@ static void *handle_client(void *arg) {
         pthread_mutex_unlock(&g_stat_mu);
         send_json(cfd, 200, "OK", body);
         close(cfd);
+        return NULL;
+    }
+
+    if (strcmp(target, "/update") == 0) {
+        handle_update(cfd, method, query);
         return NULL;
     }
 
@@ -2269,6 +2276,15 @@ int main(void) {
         if (spawn_detached(handle_client, arg) != 0) close(cfd);
     }
 
+    /* Never in the middle of replacing the files of the app. */
+    for (int i = 0; i < 100; i++) {
+        pthread_mutex_lock(&g_up_mu);
+        int now = strcmp(g_up.state, "install") == 0;
+        pthread_mutex_unlock(&g_up_mu);
+        if (!now) break;
+        struct timespec w = {0, 200000000L};
+        nanosleep(&w, NULL);
+    }
     sb_log("stopped cleanly");
     if (g_log_fp) fclose(g_log_fp);
     return 0;

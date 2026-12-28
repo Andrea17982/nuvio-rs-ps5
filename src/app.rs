@@ -203,6 +203,7 @@ pub enum AppAction {
     AccountSignOut,
     AccountPickProfile(usize),
     AccountPin,
+    UpdateStart,
 }
 
 /// One catalog's answer on the search results screen.
@@ -212,6 +213,17 @@ pub struct SearchRow {
     pub addon: String,
     pub indices: Vec<usize>,
     pub col: usize,
+}
+
+/// How far the update from inside the app is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStage {
+    Idle,
+    /// Percent of the download; 100 while it is checked.
+    Working(u8),
+    /// Installed as soon as the app is closed.
+    Ready,
+    Failed(&'static str),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -518,7 +530,7 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
     "About",
 ];
 
-pub const VERSION: &str = "0.14.7";
+pub const VERSION: &str = "0.14.8";
 pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";
 /// How often GitHub is asked for the newest version, in seconds.
 pub const UPDATE_EVERY: i64 = 24 * 3600;
@@ -600,6 +612,10 @@ pub struct AppState {
     pub update_tick_at: i64,
     pub update_focus: usize,
     pub update_info: bool,
+    pub update_stage: UpdateStage,
+    update_action: AppAction,
+    /// When the helper was asked last.
+    pub update_asked: i64,
 
     // Catalog data (seed + addon metas)
     pub metas: Vec<MetaItem>,
@@ -813,6 +829,9 @@ impl AppState {
             update_tick_at: 0,
             update_focus: 0,
             update_info: false,
+            update_stage: UpdateStage::Idle,
+            update_action: AppAction::None,
+            update_asked: 0,
             metas,
             home_rows: rows,
             home_row: 0,
@@ -2025,8 +2044,11 @@ impl AppState {
     /// Up from the first row reaches the banner; Square closes it from anywhere on Home.
     fn handle_update_banner(&mut self, key: NavKey) -> bool {
         if self.update_info {
-            if matches!(key, NavKey::Back | NavKey::Select) {
-                self.update_info = false;
+            match (key, &self.update_stage) {
+                (NavKey::Select, UpdateStage::Ready) => self.update_action = AppAction::ExitApp,
+                (NavKey::Select, UpdateStage::Failed(_)) => self.update_begin(),
+                (NavKey::Back, _) => self.update_info = false,
+                _ => {}
             }
             return true;
         }
@@ -2041,7 +2063,12 @@ impl AppState {
             (_, NavKey::Left) => self.update_focus = 1,
             (_, NavKey::Right) => self.update_focus = 2,
             (_, NavKey::Down) => self.update_focus = 0,
-            (1, NavKey::Select) => self.update_info = true,
+            (1, NavKey::Select) => {
+                self.update_info = true;
+                if matches!(self.update_stage, UpdateStage::Idle | UpdateStage::Failed(_)) {
+                    self.update_begin();
+                }
+            }
             (_, NavKey::Select | NavKey::Back) => self.update_dismiss(),
             (_, NavKey::Up) => {}
             _ => {
@@ -2050,6 +2077,46 @@ impl AppState {
             }
         }
         true
+    }
+
+    fn update_begin(&mut self) {
+        self.update_stage = UpdateStage::Working(0);
+        self.update_action = AppAction::UpdateStart;
+    }
+
+    /// The button in the banner.
+    pub fn update_label(&self) -> &'static str {
+        match self.update_stage {
+            UpdateStage::Idle | UpdateStage::Failed(_) => "Update now",
+            UpdateStage::Working(_) => "Show progress",
+            UpdateStage::Ready => "Finish update",
+        }
+    }
+
+    /// The stream helper's answer about the update; `None` when it did not take it.
+    pub fn update_progress(&mut self, body: Option<&[u8]>) {
+        let v = match body.and_then(|b| json::parse_bytes(b).ok()) {
+            Some(v) => v,
+            None => {
+                self.update_stage = UpdateStage::Failed("Nuvio's helper could not start the update.");
+                return;
+            }
+        };
+        let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        self.update_stage = match text("state") {
+            "download" => UpdateStage::Working((v.get("percent").and_then(Value::as_f64).unwrap_or(0.0) as i64).clamp(0, 99) as u8),
+            "check" | "unpack" => UpdateStage::Working(100),
+            "ready" | "install" | "done" => UpdateStage::Ready,
+            // Asked before the helper has begun.
+            "idle" if self.update_stage == UpdateStage::Working(0) => return,
+            _ => UpdateStage::Failed(match text("error") {
+                "place" => "Nuvio is not in its usual folder, so it cannot update itself.",
+                "unsigned" => "This version can only be installed by hand.",
+                "signature" => "The download is damaged or not genuine. Nothing was changed.",
+                "unpack" => "The update could not be unpacked. Is the drive full?",
+                _ => "The download did not finish. Press Cross to try again.",
+            }),
+        };
     }
 
     pub fn update_due(&self, now: i64) -> bool {
@@ -2106,7 +2173,7 @@ impl AppState {
             return AppAction::None;
         }
         if self.handle_update_banner(key) {
-            return AppAction::None;
+            return core::mem::replace(&mut self.update_action, AppAction::None);
         }
         if self.screen == Screen::Account {
             return self.handle_account(key);
@@ -3189,7 +3256,7 @@ impl AppState {
                 row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
             ],
             _ => alloc::vec![
-                row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Get it from ProsperoStore or GitHub" } else { "Native PS5 client" }, format!("v{}", VERSION)),
+                row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Install it from the banner on Home" } else { "Native PS5 client" }, format!("v{}", VERSION)),
                 row(Id::UpdateNotice, Toggle(self.update_on), "Tell me about updates", "Asks GitHub for the newest version once a day. Sends nothing about you", none()),
                 row(Id::Info, Info, "Report a problem", "Send your firmware and /data/nuvio-rs/nuvio-rs.log, no other files", String::from("github.com/mutexfs/nuvio-rs-ps5")),
                 row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA98787")),
