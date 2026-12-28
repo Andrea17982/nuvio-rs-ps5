@@ -236,6 +236,21 @@ static void nuvio_blend(uint32_t *dst, uint32_t color, uint32_t cov) {
     *dst = (out_a << 24) | (r << 16) | (g << 8) | b;
 }
 
+/* While set, glyphs go here instead of into the picture (src/gpu_ui.rs). */
+typedef void (*nuvio_glyph_sink)(int font, int cp, float pen, float baseline, float px, uint32_t color);
+static nuvio_glyph_sink g_glyph_sink;
+
+void nuvio_font_set_sink(nuvio_glyph_sink sink) { g_glyph_sink = sink; }
+
+/* Coverage of one glyph at any size; free with nuvio_font_glyph_free. */
+unsigned char *nuvio_font_glyph(int font, int cp, float px, int *w, int *h, int *xoff, int *yoff) {
+    if (font < 0 || font > 3 || !g_font_ready) return NULL;
+    float scale = stbtt_ScaleForMappingEmToPixels(&g_fonts[font], px);
+    return stbtt_GetCodepointBitmap(&g_fonts[font], scale, scale, cp, w, h, xoff, yoff);
+}
+
+void nuvio_font_glyph_free(unsigned char *p) { stbtt_FreeBitmap(p, NULL); }
+
 /* Draw one line of text at (x, baseline_y). Returns advance width. */
 static float nuvio_draw_run(uint32_t *fb, int fb_w, int fb_h, float x,
                             float baseline_y, const unsigned char *s,
@@ -260,8 +275,9 @@ static float nuvio_draw_run(uint32_t *fb, int fb_w, int fb_h, float x,
         if (prev_glyph && glyph)
             pen += (float)stbtt_GetGlyphKernAdvance(font, prev_glyph, glyph) * scale;
         int bw = 0, bh = 0, xoff = 0, yoff = 0;
-        unsigned char *bmp = stbtt_GetCodepointBitmap(font, scale, scale, cp,
-                                                       &bw, &bh, &xoff, &yoff);
+        unsigned char *bmp = NULL;
+        if (g_glyph_sink) g_glyph_sink(fidx, cp, pen, baseline_y, px, color);
+        else bmp = stbtt_GetCodepointBitmap(font, scale, scale, cp, &bw, &bh, &xoff, &yoff);
         if (bmp && bw > 0 && bh > 0) {
             int base_x = (int)(pen + 0.5f) + xoff;
             int base_y = (int)(baseline_y + 0.5f) + yoff;

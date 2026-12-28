@@ -26,6 +26,9 @@ mod files;
 mod fs;
 #[path = "../../src/gfx.rs"]
 mod gfx;
+#[path = "../../src/gpu_ui.rs"]
+mod gpu_ui;
+mod gpu_soft;
 #[path = "../../src/image.rs"]
 mod image;
 #[path = "../../src/json.rs"]
@@ -629,7 +632,7 @@ fn test_first_launch_and_progress() {
 
 fn test_images() {
     // A visible picture must survive newer ones coming in.
-    let tex = |n: u32| image::Texture { w: n, h: n, pixels: vec![0; (n * n) as usize] };
+    let tex = |n: u32| image::Texture::new(n, n, vec![0; (n * n) as usize]);
     let mut st = image::ImageStore::with_limits(3, 1 << 20);
     for u in ["a", "b", "c"] {
         st.insert(u, tex(4));
@@ -1169,10 +1172,10 @@ fn run_tests() {
 
     // 6. Bounded LRU image cache.
     let mut cache = ImageStore::with_limits(2, 1024 * 1024);
-    cache.insert("u1", Texture { w: 2, h: 2, pixels: vec![1; 4] });
-    cache.insert("u2", Texture { w: 2, h: 2, pixels: vec![2; 4] });
+    cache.insert("u1", Texture::new(2, 2, vec![1; 4]));
+    cache.insert("u2", Texture::new(2, 2, vec![2; 4]));
     cache.mark_used("u1");
-    cache.insert("u3", Texture { w: 2, h: 2, pixels: vec![3; 4] });
+    cache.insert("u3", Texture::new(2, 2, vec![3; 4]));
     assert_eq!(cache.len(), 2);
     assert!(cache.get("u2").is_none());
     assert!(cache.get("u1").is_some() && cache.get("u3").is_some());
@@ -1324,6 +1327,7 @@ fn run_tests() {
 }
 
 fn render_previews() {
+    use gpu_soft as gfx; // every screen is also drawn the GPU way and compared
     let mut state = prepare_state();
     let mut images = ImageStore::with_limits(96, 256 * 1024 * 1024);
     seed_images(&mut images, &state);
@@ -1926,5 +1930,6 @@ fn main() {
     track_names();
     track_panel();
     render_previews();
+    gpu_soft::test_pictures(prepare_state());
     println!("ALL PREVIEWS RENDERED");
 }

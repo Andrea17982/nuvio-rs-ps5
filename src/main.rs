@@ -20,6 +20,7 @@ mod files;
 mod font;
 mod fs;
 mod gfx;
+mod gpu_ui;
 mod image;
 mod json;
 mod models;
@@ -1579,8 +1580,7 @@ unsafe fn run_waiting(
     let mut screen = screen;
     if screen.is_none() {
         images.pump();
-        gfx::render_app(fb, state, images);
-        present(fb);
+        show_app(fb, state, images);
         still.copy_from_slice(fb);
     }
     {
@@ -1600,6 +1600,9 @@ unsafe fn run_waiting(
             images.pump();
             if let Some(s) = screen.as_mut() {
                 s.draw(fb, images, now as u32, if back { "Stopping." } else { "Preparing stream." }, None);
+            } else if now - t0 > 200 && gpu_ui::shown() {
+                gpu_ui::again(&mut || gfx::draw_spinner(fb, spot.0, spot.1, 128, now as u32, 0xFFFF_FFFF));
+                return;
             } else if now - t0 > 200 {
                 fb.copy_from_slice(still);
                 gfx::draw_spinner(fb, spot.0, spot.1, 128, now as u32, 0xFFFF_FFFF);
@@ -1864,7 +1867,17 @@ const OSD_MS: i64 = 5000;
 const STILL_MS: i64 = 500;
 
 unsafe fn present(fb: &[u32]) {
+    gpu_ui::forget();
     nuvio_gfx_present_ui(fb.as_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int);
+}
+
+/// Draws the menus and shows them.
+unsafe fn show_app(fb: &mut [u32], state: &AppState, images: &mut ImageStore) {
+    if state.gpu_menus && gpu_ui::draw(&mut || gfx::render_app(fb, state, images)) {
+        return;
+    }
+    gfx::render_app(fb, state, images);
+    present(fb);
 }
 
 /// How smooth things ran; written to the log by a test script.
@@ -3038,8 +3051,7 @@ fn run_interactive_ui(
                                         pump_background(fd, state, feeds, store, acc);
                                         images.pump();
                                         state.anim = nuvio_now_ms() as u32;
-                                        gfx::render_app(&mut linear_fb, state, &mut images);
-                                        present(&linear_fb);
+                                        show_app(&mut linear_fb, state, &mut images);
                                         ps5_io::usleep(12_000);
                                     }
                                     if back {
@@ -3198,13 +3210,16 @@ fn run_interactive_ui(
                 images.hero.moving = false;
                 let t_ui = nuvio_now_ms();
                 drawn_at = t_ui;
-                gfx::render_app(&mut linear_fb, state, &mut images);
-                nuvio_gfx_present_ui(linear_fb.as_ptr(), gfx::WIDTH as c_int, gfx::HEIGHT as c_int);
+                show_app(&mut linear_fb, state, &mut images);
                 PERF.ui.add(nuvio_now_ms() - t_ui);
                 dirty = false;
             } else if pass_at - drawn_at > STILL_MS {
                 drawn_at = pass_at;
-                present(&linear_fb);
+                if gpu_ui::shown() {
+                    dirty = !gpu_ui::again(&mut || {});
+                } else {
+                    present(&linear_fb);
+                }
             }
             // Drawing takes longer than a pass, so there is nothing left to wait for.
             ps5_io::usleep(if nuvio_now_ms() - pass_at >= 12 { 1_000 } else { 12_000 });

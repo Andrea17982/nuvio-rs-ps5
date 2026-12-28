@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::{c_int, c_uint, c_void};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 extern "C" {
     fn nuvio_image_decode(
@@ -29,9 +30,17 @@ pub struct Texture {
     pub w: u32,
     pub h: u32,
     pub pixels: Vec<u32>,
+    /// Different for every picture, so its copy for the GPU can be found again.
+    pub id: u32,
 }
 
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
 impl Texture {
+    pub fn new(w: u32, h: u32, pixels: Vec<u32>) -> Self {
+        Self { w, h, pixels, id: NEXT_ID.fetch_add(1, Ordering::Relaxed) & 0x3FFF_FFFF }
+    }
+
     pub fn byte_len(&self) -> usize {
         self.pixels.len() * 4
     }
@@ -237,7 +246,7 @@ impl ImageStore {
                     pixels.extend_from_slice(core::slice::from_raw_parts(ptr, count));
                     nuvio_image_free(ptr as *mut c_void);
                 }
-                self.insert(&url, Texture { w: w as u32, h: h as u32, pixels });
+                self.insert(&url, Texture::new(w as u32, h as u32, pixels));
                 self.decode_ok = self.decode_ok.saturating_add(1);
             } else {
                 if self.fail_log.len() < 16 {
@@ -269,7 +278,7 @@ impl ImageStore {
             }
             nuvio_image_free(ptr as *mut c_void);
         }
-        self.insert(url, Texture { w: w as u32, h: h as u32, pixels });
+        self.insert(url, Texture::new(w as u32, h as u32, pixels));
         self.decode_ok = self.decode_ok.saturating_add(1);
         true
     }
