@@ -11,13 +11,14 @@
 - Usenet: an upload with missing pieces is reported before it starts, so the next source can be tried. Before, the picture
   broke or the film ended early.
 - Usenet: uploads that list a piece twice play correctly.
+- Usenet: a piece that arrives cut short is fetched again. Before, the video could stop at that place every time.
 - Usenet: indexers on a port of their own work, and so do older RAR uploads with a comment inside.
 - Links with a user name and password, with spaces, or that lead on to another address now play. The password is only
   sent to the server it belongs to.
 - After the newest episode, the next one is no longer started before it is out. Continue Watching shows when it airs.
 - Titles from add-ons with their own IDs (anime, for example) keep their place in the library and in Continue Watching.
 
-All but the updater and the repeated pieces were found by [Andrea17982](https://github.com/Andrea17982).
+Most of these were found by [Andrea17982](https://github.com/Andrea17982).
 
 ## 0.14.7
 
