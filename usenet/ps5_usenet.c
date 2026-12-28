@@ -1096,7 +1096,7 @@ static char *http_get_body(const char *url, size_t max_bytes, size_t *out_len) {
                 if (!eol) break;
                 size_t csz = (size_t)strtoull(body + bi, NULL, 16);
                 bi = (size_t)(eol + 2 - body);
-                if (csz == 0 || bi + csz > blen) break;
+                if (csz == 0 || csz > blen - bi) break;
                 memcpy(dec + di, body + bi, csz);
                 di += csz;
                 bi += csz;

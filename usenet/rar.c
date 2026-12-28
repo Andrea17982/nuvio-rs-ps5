@@ -101,7 +101,7 @@ static int parse_rar5(const uint8_t *buf, size_t len, RarEntry *out) {
         if (rd_vint(buf, len, &pos, &hdr_size) != 0) return -1;
         size_t hdr_start = pos;
         size_t hdr_end = hdr_start + (size_t)hdr_size;
-        if (hdr_size == 0 || hdr_end > len) return -2;
+        if (hdr_size == 0 || hdr_size > len - hdr_start) return -2;
 
         uint64_t htype = 0, hflags = 0;
         if (rd_vint(buf, hdr_end, &pos, &htype) != 0) return -3;
@@ -131,7 +131,7 @@ static int parse_rar5(const uint8_t *buf, size_t len, RarEntry *out) {
             if (rd_vint(buf, hdr_end, &pos, &comp) != 0) return -5;
             if (rd_vint(buf, hdr_end, &pos, &host_os) != 0) return -5;
             if (rd_vint(buf, hdr_end, &pos, &nlen) != 0) return -5;
-            if (pos + nlen > hdr_end) return -6;
+            if (nlen > hdr_end - pos) return -6;
 
             /* compression method is bits 7..9 of comp (0 = store/uncompressed) */
             unsigned method = (unsigned)((comp >> 7) & 0x7u);
@@ -158,6 +158,7 @@ static int parse_rar5(const uint8_t *buf, size_t len, RarEntry *out) {
         }
         /* Skip header + any attached data (e.g. MAIN_HEAD) */
         if (htype == 4) return -7; /* encrypted archive header */
+        if (data_size > len - hdr_end) return -8;
         pos = hdr_end + (size_t)data_size;
     }
     return -8;
