@@ -84,11 +84,13 @@ static int parse_rar4(const uint8_t *buf, size_t len, RarEntry *out) {
             return 0;
         }
         /* Skip non-file header (MAIN_HEAD etc.) */
-        pos += hsize;
+        uint32_t more = 0; /* data behind the header, for example an archive comment */
         if (hflags & 0x8000) {
-            if (pos + 4 > len) return -5;
-            /* ADD_SIZE present only if needed — for MAIN_HEAD it's usually 0 */
+            if (hsize < 11 || pos + 11 > len) return -5;
+            more = rd_u32(buf + pos + 7);
         }
+        if (hsize > len - pos || more > len - pos - hsize) return -5;
+        pos += hsize + more;
     }
     return -6;
 }

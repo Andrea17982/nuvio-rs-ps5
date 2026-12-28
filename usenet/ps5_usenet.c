@@ -1,4 +1,4 @@
-/* ps5-usenet v0.1.0 — Standalone multi-connection NNTP-over-TLS -> HTTP Range streamer.
+/* ps5-usenet v0.1.0 â€” Standalone multi-connection NNTP-over-TLS -> HTTP Range streamer.
  * Runs on PS5 (127.0.0.1:8788). Reads credentials from /data/usenet/config.json (never logged).
  *
  * Endpoints:
@@ -47,7 +47,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.6.8"
+#define UN_VERSION      "0.6.9"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -699,7 +699,7 @@ static int fetch_article_to_buf(const char *msgid, uint8_t *buf, size_t cap, siz
             break;
         }
         un_log("article fetch rc=%d (attempt %d)", rc, attempt + 1);
-        /* Transport error — reconnect once */
+        /* Transport error â€” reconnect once */
         pool_close_slot(s);
     }
 
@@ -1113,10 +1113,13 @@ static char *http_get_body(const char *url, size_t max_bytes, size_t *out_len) {
         if (unconn_connect(&c, &tc) != 0) return NULL;
         struct timeval tv = { 30, 0 }; /* a search can take an indexer a while */
         setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        /* Servers build their links from this, so the port belongs to it. */
+        char host_line[280];
+        snprintf(host_line, sizeof(host_line), strcmp(u.port, tc.use_tls ? "443" : "80") == 0 ? "%s" : "%s:%s", u.host, u.port);
         char req[2800];
         int rn = snprintf(req, sizeof(req),
             "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ps5-usenet/%s\r\nConnection: close\r\n\r\n",
-            u.path, u.host, UN_VERSION);
+            u.path, host_line, UN_VERSION);
         if (unconn_send_all(&c, req, (size_t)rn) != 0) { unconn_close(&c); return NULL; }
 
         char *raw = (char *)malloc(max_bytes + 8192);
@@ -1143,8 +1146,10 @@ static char *http_get_body(const char *url, size_t max_bytes, size_t *out_len) {
             const char *eol = strstr(loc, "\r\n");
             size_t llen = eol ? (size_t)(eol - loc) : strlen(loc);
             if (llen == 0 || llen >= sizeof(cur_url)) { free(raw); return NULL; }
-            if (loc[0] == '/') {
-                snprintf(cur_url, sizeof(cur_url), "%s://%s%.*s", u.scheme, u.host, (int)llen, loc);
+            if (loc[0] == '/' && loc[1] == '/') {
+                snprintf(cur_url, sizeof(cur_url), "%s:%.*s", u.scheme, (int)llen, loc);
+            } else if (loc[0] == '/') {
+                snprintf(cur_url, sizeof(cur_url), "%s://%s%.*s", u.scheme, host_line, (int)llen, loc);
             } else {
                 memcpy(cur_url, loc, llen); cur_url[llen] = '\0';
             }

@@ -219,6 +219,16 @@ except OSError as e:
 GO.set()
 [t.join() for t in ts]
 check("24 in use at once", "PLAYS" if got == ["PLAYS"] * 24 else str(sorted(set(got))), "PLAYS")
+# A comment in front of the file (RAR4 keeps it in a block with data behind its header).
+def comment(p, size):
+    return p[:20] + struct.pack("<HBHHI", 0, 0x7A, 0x8000, 11 + 5, size) + b"\0" * 5 + random.randbytes(size) + p[20:]
+
+
+said = rar4(film, 100000)
+check("RAR4 with a comment", play([("film.rar", comment(said[0], 700))] + [("film.r%02d" % i, p) for i, p in enumerate(said[1:])], film), "PLAYS")
+bad4 = comment(said[0], 700)
+bad4 = bad4[:27] + struct.pack("<I", 0xFFFFFFF0) + bad4[31:]
+check("RAR4 with an absurd comment size", play([("film.rar", bad4)], bad4), "PLAYS")
 helper.terminate()
 out = open("/tmp/un.out").read()
 print("memory checker:", "clean" if "ERROR" not in out and "runtime error" not in out else out[-1500:])
