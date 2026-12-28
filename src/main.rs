@@ -2778,15 +2778,18 @@ fn run_interactive_ui(
                         let action = state.start_streams();
                         let _ = handle_action(fd, state, store, dcfg, acc, feeds, action);
                     }
-                    // Puts the focus on the biggest source, or the one after it.
+                    // Puts the focus on the biggest source, or the one after it. `big:0:USENET:playWEB` only looks at some.
                     "big" => {
                         waiting = state.sources_loading() && robot::waited(nuvio_now_ms()) < 45_000;
                         if !waiting {
                             let list = state.filtered_stream_indices();
                             let mut order: Vec<usize> = (0..list.len()).collect();
+                            let mut words = arg.split(':');
+                            let nth = words.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
                             order.retain(|&i| state.streams[list[i]].ready >= 0);
+                            order.retain(|&i| words.clone().all(|w| state.streams[list[i]].name.contains(w) || state.streams[list[i]].title.contains(w)));
                             order.sort_by_key(|&i| core::cmp::Reverse(state.streams[list[i]].size_mb));
-                            let pick = arg.parse::<usize>().unwrap_or(0) + robot::failed();
+                            let pick = nth + robot::failed();
                             for &i in order.iter().skip(pick).take(if pick == 0 { 6 } else { 1 }) {
                                 let s = &state.streams[list[i]];
                                 log_bytes(fd, format!("[robot] source: {} {} {} ready={} {}", s.name, s.size_label, s.badge, s.ready, fit_owned(&s.title.replace('\n', " "), 90)).as_bytes());
