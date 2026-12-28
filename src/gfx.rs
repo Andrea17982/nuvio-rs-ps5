@@ -2371,10 +2371,9 @@ fn stream_badge_list(stream: &StreamEntry) -> Vec<String> {
     if all.contains("bluray") || all.contains("blu-ray") || all.contains("blu.ray") { push_badge(&mut out, "BLURAY"); }
     if all.contains("web-dl") || all.contains("webdl") || all.contains("web.dl") { push_badge(&mut out, "WEB-DL"); }
     if all.contains("webrip") { push_badge(&mut out, "WEBRIP"); }
-    if all.contains("dolby vision") || all.contains(".dv.") || all.contains(" dv ") || all.contains(".dv")
-        || badge_l.contains("dv") { push_badge(&mut out, "DV"); }
+    if crate::streams::says_dv(&all) { push_badge(&mut out, "DV"); }
     if all.contains("hdr10+") { push_badge(&mut out, "HDR10+"); }
-    if (all.contains("hdr") && !all.contains("hdr10+")) || badge_l.contains("hdr") { push_badge(&mut out, "HDR"); }
+    if (crate::streams::says_hdr(&all) && !all.contains("hdr10+")) || badge_l.contains("hdr") { push_badge(&mut out, "HDR"); }
     if all.contains("hevc") || all.contains("x265") || all.contains("h.265") || all.contains("h265") { push_badge(&mut out, "HEVC"); }
     if all.contains("avc") || all.contains("x264") || all.contains("h.264") || all.contains("h264") { push_badge(&mut out, "H.264"); }
     if all.contains("av1") { push_badge(&mut out, "AV1"); }

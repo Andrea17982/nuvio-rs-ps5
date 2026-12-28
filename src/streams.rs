@@ -152,6 +152,36 @@ pub fn contains_ci(hay: &str, needle: &str) -> bool {
     false
 }
 
+/// Like `contains_ci`, but not inside another word: "DV" is not in "DVDRip" or "Adventure".
+fn has_word(hay: &str, word: &str) -> bool {
+    hay.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case(word))
+}
+
+pub fn says_dv(title: &str) -> bool {
+    has_word(title, "dv") || contains_ci(title, "dovi") || contains_ci(title, "dolby vision")
+}
+
+pub fn says_hdr(title: &str) -> bool {
+    ["hdr", "hdr10", "hdr10p", "hdr10plus"].iter().any(|w| has_word(title, w))
+}
+
+/// What a direct link says about its quality. The name of the source only adds whole
+/// words, and its resolution only counts when the release has none: "4KHDHub" is a site.
+pub fn quality_text(name: &str, title: &str, filename: &str) -> String {
+    let mut out = String::from(title);
+    out.push(' ');
+    out.push_str(filename);
+    let sized = ["2160p", "4k", "uhd", "1080p", "720p", "480p"].iter().any(|r| contains_ci(&out, r));
+    for w in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let is = |list: &[&str]| list.iter().any(|x| w.eq_ignore_ascii_case(x));
+        if is(&["dv", "dovi", "dolby", "vision", "hdr", "hdr10", "hdr10plus", "remux"]) || !sized && is(&["2160p", "4k", "1080p"]) {
+            out.push(' ');
+            out.push_str(w);
+        }
+    }
+    out
+}
+
 pub fn extract_badge_and_score(title: &str) -> (String, u16) {
     let mut b = String::new();
     let mut score: u16 = 0;
@@ -169,10 +199,10 @@ pub fn extract_badge_and_score(title: &str) -> (String, u16) {
         b.push_str(" REMUX");
         score += 80;
     }
-    if contains_ci(title, "dv") || contains_ci(title, "dovi") || contains_ci(title, "dolby vision") {
+    if says_dv(title) {
         b.push_str(" DV");
         score += 40;
-    } else if contains_ci(title, "hdr") {
+    } else if says_hdr(title) {
         b.push_str(" HDR");
         score += 20;
     }

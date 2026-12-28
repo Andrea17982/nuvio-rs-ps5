@@ -1,6 +1,6 @@
 //! Subtitles outside the video, parts to skip, cast, library and sharing.
 use crate::app::{self, AppAction, AppState, NavKey, Screen};
-use crate::{account, addons, extras, files, models, panel, share, subtitles};
+use crate::{account, addons, extras, files, models, panel, share, streams, subtitles};
 
 pub fn run() {
     subtitle_files();
@@ -8,6 +8,7 @@ pub fn run() {
     sharing();
     trailers();
     episode_lengths();
+    source_badges();
 }
 
 fn subtitle_files() {
@@ -246,4 +247,32 @@ fn episode_lengths() {
     let l = extras::parse_lengths(br#"[{"season":1,"number":2,"runtime":56},{"season":1,"number":null,"runtime":5},{"season":1,"number":3,"runtime":null}]"#);
     assert_eq!(l, vec![(1, 2, 56)]);
     assert!(extras::parse_lengths(b"<html>").is_empty());
+}
+
+fn source_badges() {
+    let tag = |t: &str| streams::extract_badge_and_score(t).0;
+    for t in ["The.Adventures.of.Tintin.1080p.x264", "Advent.1080p.DVD.Remaster", "Old.1080p.DVDRip", "Old.1080p.HDRip"] {
+        assert_eq!(tag(t), "1080P", "{}", t);
+    }
+    for t in ["A.2160p.DV.HDR.mkv", "A 2160p [DV]", "A.2160p.DoVi", "A 2160p Dolby Vision", "A.2160p.DV", "A 4K HDR10+|DV"] {
+        assert_eq!(tag(t), "4K DV", "{}", t);
+    }
+    for t in ["A.2160p.HDR", "A.2160p.HDR10.x265", "A 2160p HDR10+", "A.2160p.HDR10Plus", "A 2160p [HDR]"] {
+        assert_eq!(tag(t), "4K HDR", "{}", t);
+    }
+    // A direct link knows as much as a torrent with the same details.
+    let one = |name: &str, title: &str, file: &str, size: Option<u64>| {
+        let s = |t: &str| Some(String::from(t));
+        let items = [addons::StreamItem { name: s(name), title: s(title), filename: s(file), video_size: size, url: s("https://h/1"), ..Default::default() }];
+        let e = addons::aggregate_streams(&[addons::StreamGroup { source: "T", origin: "o", streams: &items }]).remove(0).entry;
+        (e.badge, e.size_label, e.size_mb)
+    };
+    let is = |b: &str, l: &str, mb: u64| (String::from(b), String::from(l), mb);
+    assert_eq!(one("Addon", "Cached", "A.2160p.DV.REMUX.mkv", Some(60 << 30)), is("4K REMUX DV", "60.00 GB", 61440));
+    assert_eq!(one("[TB+] Addon\n4k HDR", "A film 12 GB", "", Some(60 << 30)), is("4K HDR", "12 GB", 12288));
+    assert_eq!(one("Addon 4K Dolby Vision", "A film", "", None), is("4K DV", "SIZE ?", 0));
+    assert_eq!(one("4KHDHub", "A.1080p", "", Some(0)), is("1080P", "SIZE ?", 0));
+    assert_eq!(one("4K Adventure HDRezka", "A.1080p", "", None), is("1080P", "SIZE ?", 0));
+    assert_eq!(one("4KHDHub DVDs", "A film", "", None), is("HD", "SIZE ?", 0));
+    println!("PASS source badges");
 }
