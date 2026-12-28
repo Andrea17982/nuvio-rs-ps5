@@ -3091,7 +3091,7 @@ fn run_interactive_ui(
                                     if r.pos_ms == 0 && file_from.is_none() && state.stream_idx + 1 < state.filtered_stream_indices().len() {
                                         state.stream_idx += 1;
                                         tries += 1;
-                                        if state.settings_next_source && tries < 3 {
+                                        if state.settings_next_source && tries < 3 && !robot::leads() {
                                             next = state.filtered_stream_indices().get(state.stream_idx).map(|&i| AppAction::PlayStream(i));
                                             log_bytes(fd, format!("[nuvio-rs] did not start ({}), trying the next source", r.error).as_bytes());
                                             state.toast.clear();
@@ -3103,7 +3103,7 @@ fn run_interactive_ui(
                                 prev_btns = u32::MAX;
                                 held_dir = None;
                                 hold_ticks = 0;
-                                if r.ended && file_from.is_none() && state.settings_autoplay && state.advance_episode() {
+                                if r.ended && file_from.is_none() && !robot::leads() && state.settings_autoplay && state.advance_episode() {
                                     let load = state.start_streams();
                                     let _ = handle_action(fd, state, store, dcfg, acc, feeds, load);
                                     // Go on as soon as the same source has the next episode.

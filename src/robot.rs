@@ -94,6 +94,11 @@ pub fn active() -> bool {
     unsafe { ROBOT.is_some() }
 }
 
+/// The script decides what plays, not "Try the next source" or autoplay.
+pub fn leads() -> bool {
+    active() && !taken()
+}
+
 pub fn taken() -> bool {
     unsafe { TAKEN }
 }
