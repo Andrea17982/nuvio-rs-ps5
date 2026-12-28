@@ -129,8 +129,11 @@ int nzb_parse(const char *xml, size_t len, NzbDoc *doc) {
             qsort(f->segments, f->segment_count, sizeof(NzbSegment), cmp_seg);
             size_t kept = 1;
             for (size_t i = 1; i < f->segment_count; i++) { /* some are listed twice */
-                if (f->segments[i].number == f->segments[kept - 1].number) f->approx_total_bytes -= f->segments[i].bytes;
-                else f->segments[kept++] = f->segments[i];
+                NzbSegment *have = &f->segments[kept - 1], *more = &f->segments[i];
+                if (more->number != have->number) { f->segments[kept++] = *more; continue; }
+                /* The smaller one was probably cut off while posting. */
+                f->approx_total_bytes -= more->bytes < have->bytes ? more->bytes : have->bytes;
+                if (more->bytes > have->bytes) *have = *more;
             }
             f->segment_count = kept;
         }

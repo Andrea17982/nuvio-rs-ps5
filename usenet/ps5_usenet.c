@@ -47,7 +47,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define UN_VERSION      "0.7.0"
+#define UN_VERSION      "0.7.1"
 #define UN_PORT         8788
 #define UN_CONF_PATH    "/data/usenet/config.json"
 #define UN_LOG_PATH     "/data/usenet/usenet.log"
@@ -1599,6 +1599,7 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
     int64_t pos = r_start;
     size_t vi = 0;
     uint64_t vbase = 0; /* position of part vi in the video */
+    int blanks = 0;
     while (pos <= r_end && !g_stop) {
         while (vi < nvols && (uint64_t)pos >= vbase + vols[vi].len) vbase += vols[vi++].len;
         if (vi >= nvols) break;
@@ -1610,7 +1611,25 @@ static void serve_stream(int cfd, const char *method, const char *hdr, ActiveNzb
         if (si >= file->segment_count) break;
         size_t slen = 0;
         schedule_seg_prefetch(id_copy, vols, nvols, vi, si);
-        if (get_seg_copy(id_copy, VOL_SEG(vi, si), file->segments[si].msgid, file->segments[si].bytes, &wb, &slen, NULL) != 0 || soff >= slen) {
+        int rc = get_seg_copy(id_copy, VOL_SEG(vi, si), file->segments[si].msgid, file->segments[si].bytes, &wb, &slen, NULL);
+        if (rc != 0) slen = 0;
+        int gone = rc == -430 || rc == -423 || rc == -420 || rc == -451 || rc == -4;
+        if (si + 1 < file->segment_count && slen < seg_sz && (rc == 0 || gone) && blanks < 8) {
+            /* A damaged piece costs a moment of the picture, not the rest of the film. */
+            un_log("stream part %zu seg %zu is damaged (rc=%d, %zu bytes of %llu, listed %llu), left blank", vi, si, rc, slen,
+                   (unsigned long long)seg_sz, (unsigned long long)file->segments[si].bytes);
+            if (wb.cap < seg_sz) {
+                uint8_t *d = (uint8_t *)realloc(wb.data, seg_sz);
+                if (!d) break;
+                wb.data = d;
+                wb.cap = seg_sz;
+            }
+            memset(wb.data + slen, 0, seg_sz - slen);
+            slen = seg_sz;
+            rc = 0;
+            blanks++;
+        }
+        if (rc != 0 || soff >= slen) {
             un_log("stream part %zu seg %zu fetch failed (%zu bytes of %llu, wanted from %zu)", vi, si, slen, (unsigned long long)seg_sz, soff);
             break;
         }

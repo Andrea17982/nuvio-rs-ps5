@@ -230,6 +230,41 @@ check("every piece arrives cut short the first time", play(one, film), "PLAYS")
 TRIM = None
 
 
+def hurt(which, how):
+    """Changes pieces of film.mkv on the server or in the list."""
+    def edit(n, l):
+        for i in which if n == "film.mkv" else ():
+            l[i] = how(l[i])
+        return l
+    return edit
+
+
+def gone(line):
+    ART.pop(line.split(">")[1].split("<")[0])
+    return line
+
+
+def shorter(line):
+    mid = line.split(">")[1].split("<")[0]
+    d = film[600000:607000]
+    ART[mid] = b"=ybegin part=31 total=76 line=128 size=%d name=x\r\n=ypart begin=600001 end=607000\r\n" % len(film) + b"".join(split_lines(d)) + b"=yend size=7000 part=31 pcrc32=%08x\r\n" % zlib.crc32(d)
+    return line
+
+
+def split_lines(d):
+    for k in range(0, len(d), 128):
+        yield b"".join(bytes([61, (c + 106) & 255]) if (c + 42) & 255 in (0, 10, 13, 61, 46) else bytes([(c + 42) & 255]) for c in d[k:k + 128]) + b"\r\n"
+
+
+hole = lambda a, b: film[:a] + bytes(b - a) + film[b:]
+check("a piece is gone: a blank, and it goes on", play(one, hole(600000, 620000), None, hurt([30], gone)), "PLAYS")
+check("a piece was posted too short: the same", play(one, hole(607000, 620000), None, hurt([30], shorter)), "PLAYS")
+check("jumping into the blank", play(one, hole(607000, 620000), (610000, 700000), hurt([30], shorter)), "PLAYS")
+check("too many are gone", play(one, film, None, hurt(range(30, 45), gone)), "NO ANSWER")
+small_one = lambda n, l: l[:30] + ['<segment bytes="7000" number="31">nothing@t</segment>'] + l[30:] if n == "film.mkv" else l
+check("listed twice, the bad and smaller one first", play(one, film, None, small_one), "PLAYS")
+
+
 # A comment in front of the file (RAR4 keeps it in a block with data behind its header).
 def comment(p, size):
     return p[:20] + struct.pack("<HBHHI", 0, 0x7A, 0x8000, 11 + 5, size) + b"\0" * 5 + random.randbytes(size) + p[20:]
