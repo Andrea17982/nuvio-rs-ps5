@@ -2270,6 +2270,9 @@ impl AppState {
                     return AppAction::AccountPin;
                 }
             }
+            NavKey::TracksShortcut => {
+                self.pin.pop();
+            }
             NavKey::Back => {
                 if self.pin.pop().is_none() {
                     self.pin_open = false;
@@ -2624,7 +2627,12 @@ impl AppState {
                 }
             }
             NavKey::Back => self.open_sidebar(2),
-            NavKey::PrevPage | NavKey::SearchShortcut | NavKey::TracksShortcut => {}
+            // Square deletes, like on the keyboard of the console.
+            NavKey::TracksShortcut => {
+                self.search_query.pop();
+                self.filter_search();
+            }
+            NavKey::PrevPage | NavKey::SearchShortcut => {}
         }
         AppAction::None
     }
@@ -2968,7 +2976,10 @@ impl AppState {
                 self.addon_input_mode = false;
                 self.addon_url_input.clear();
             }
-            NavKey::TracksShortcut => self.cycle_shift(),
+            NavKey::TracksShortcut => {
+                self.addon_url_input.pop();
+            }
+            NavKey::PrevPage => self.cycle_shift(),
             _ => {}
         }
         AppAction::None

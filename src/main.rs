@@ -485,12 +485,13 @@ struct Feeds {
 const PAGE_TIMEOUT: i64 = 15;
 
 /// Downloads the manifests that are missing; Home reloads when they are in.
-fn fetch_manifests(feeds: &mut Feeds, store: &AddonStore) {
+/// `again`: also the ones that are there. The old one stays until a new one has arrived.
+fn fetch_manifests(feeds: &mut Feeds, store: &AddonStore, again: bool) {
     bg::cancel(Slot::Manifest);
     feeds.manifest += 1;
     feeds.manifests_left = 0;
     for (i, a) in store.addons.iter().enumerate() {
-        if a.enabled && a.manifest.is_none() {
+        if a.enabled && (again || a.manifest.is_none()) {
             let url = a.url.clone();
             feeds.manifests_left += 1;
             bg::submit(Slot::Manifest, feeds.manifest, i, true, Box::new(move || {
@@ -788,7 +789,7 @@ fn sign_out(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &mut Addo
     state.account_picking = false;
     state.account_focus = 0;
     show_account(state, acc);
-    fetch_manifests(feeds, store);
+    fetch_manifests(feeds, store, false);
     reload_catalogs(fd, state, feeds, store);
     log_bytes(fd, b"[nuvio-rs] account signed out");
 }
@@ -886,7 +887,7 @@ fn finish_sync(
                     if changed {
                         let _ = addons::save_addons(store, addons::ADDONS_PATH);
                         state.toast = state.account_message.clone();
-                        fetch_manifests(feeds, store);
+                        fetch_manifests(feeds, store, false);
                         reload_catalogs(fd, state, feeds, store);
                     }
                     if core::mem::take(&mut state.share_notice) {
@@ -1412,7 +1413,7 @@ fn handle_action(
                 let new_state = !store.addons[row_idx].enabled;
                 store.addons[row_idx].enabled = new_state;
                 let _ = addons::save_addons(store, addons::ADDONS_PATH);
-                fetch_manifests(feeds, store);
+                fetch_manifests(feeds, store, false);
                 reload_catalogs(fd, state, feeds, store);
                 state.status_line = if new_state { String::from("Add-on enabled") } else { String::from("Add-on disabled") };
                 log_bytes(fd, format!("[nuvio-rs] addon toggled enabled={}", new_state).as_bytes());
@@ -1428,7 +1429,7 @@ fn handle_action(
                 if removed {
                     let _ = addons::save_addons(store, addons::ADDONS_PATH);
                     // Waiting manifests are numbered by position, which just changed.
-                    fetch_manifests(feeds, store);
+                    fetch_manifests(feeds, store, false);
                     reload_catalogs(fd, state, feeds, store);
                     state.status_line = String::from("Add-on removed");
                     log_bytes(fd, b"[nuvio-rs] addon removed");
@@ -1440,7 +1441,7 @@ fn handle_action(
             match addons::install_from_manifest(store, &url, addons::DEFAULT_TIMEOUT_SEC, addons::DEFAULT_MAX_BYTES) {
                 Some(_) => {
                     let _ = addons::save_addons(store, addons::ADDONS_PATH);
-                    fetch_manifests(feeds, store);
+                    fetch_manifests(feeds, store, false);
                     reload_catalogs(fd, state, feeds, store);
                     state.addon_input_mode = false;
                     state.addon_url_input.clear();
@@ -1455,12 +1456,7 @@ fn handle_action(
             None
         }
         AppAction::RefreshAddons => {
-            for a in store.addons.iter_mut() {
-                if a.enabled {
-                    a.manifest = None;
-                }
-            }
-            fetch_manifests(feeds, store);
+            fetch_manifests(feeds, store, true);
             sync_addon_rows(state, store);
             start_sync(state, acc);
             state.toast = String::from("Refreshing add-ons");
@@ -3339,7 +3335,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         }
         let workers = bg::start();
         log_bytes(fd, format!("[nuvio-rs] background workers: {}", workers).as_bytes());
-        fetch_manifests(&mut feeds, &store);
+        fetch_manifests(&mut feeds, &store, false);
         reload_catalogs(fd, &mut state, &mut feeds, &store);
         start_sync(&mut state, &acc);
         if state.update_due(unix_now()) {

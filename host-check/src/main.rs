@@ -939,6 +939,37 @@ fn test_live_sources() {
     assert_eq!([app::clock(noon, 0, true), app::clock(noon, 0, false), app::clock(noon, -725, false), app::clock(noon, 720, false), app::clock(noon, 330, true)], ["12:00", "12:00 PM", "11:55 PM", "12:00 AM", "17:30"]);
     println!("PASS one source like last time, the rest by size");
 
+    // Square deletes on every keyboard.
+    {
+        let mut k = AppState::new();
+        k.focus_screen(app::Screen::Search);
+        k.search_query = "abc".into();
+        k.handle_key(NavKey::TracksShortcut);
+        assert_eq!(k.search_query, "ab");
+        k.focus_screen(app::Screen::Addons);
+        k.addon_input_mode = true;
+        k.addon_url_input = "x.y".into();
+        k.handle_key(NavKey::TracksShortcut);
+        assert_eq!(k.addon_url_input, "x.");
+        k.handle_key(NavKey::PrevPage);
+        assert!(k.addon_shift == app::ShiftState::Once);
+    }
+    // An address with a letter of two bytes 14 bytes before the end.
+    for pad in 10..16 {
+        let _ = addons::canonicalize_addon_url(&format!("https://x.org/\u{e9}{}", "a".repeat(pad)));
+    }
+    assert_eq!(addons::canonicalize_addon_url("https://x.org/\u{e9}/manifest.json").as_deref(), addons::canonicalize_addon_url("https://x.org/\u{e9}").as_deref());
+    // Arabic: joined letters are narrower than single ones, and vowel signs take no room.
+    {
+        let w = |t: &str| gfx::text_px(t, 48.0);
+        assert!(w("\u{0633}\u{0644}\u{0627}\u{0645}") < w("\u{0633} \u{0644} \u{0627} \u{0645}") - 3 * w(" "));
+        assert_eq!(w("\u{0645}\u{064F}\u{062D}\u{0645}\u{0651}\u{062F}"), w("\u{0645}\u{062D}\u{0645}\u{062F}"));
+        for t in ["\u{0627}", "\u{0644}\u{0627}", ")\u{0627}(", "\u{200F}\u{0627}", "\u{0644}", "1\u{0627}2", "\u{064B}", "\u{0640}"] {
+            let _ = w(t);
+        }
+    }
+    println!("PASS keyboard, addresses and Arabic");
+
     // The update notice.
     assert!(include_str!("../../src/main.rs").contains(&format!("v{} booted", app::VERSION)));
     let v = app::version_of(app::VERSION).unwrap();
@@ -1274,16 +1305,16 @@ fn run_tests() {
     st.screen = Screen::Addons;
     st.addon_input_mode = true;
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::TracksShortcut);
+    st.handle_key(NavKey::PrevPage);
     st.handle_key(NavKey::Select);
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::TracksShortcut);
+    st.handle_key(NavKey::PrevPage);
     st.addon_kb_idx = app::URL_KB.iter().position(|k| *k == "SHIFT").unwrap();
     st.handle_key(NavKey::Select);
     st.addon_kb_idx = app::KB_START;
     st.handle_key(NavKey::Select);
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::TracksShortcut);
+    st.handle_key(NavKey::PrevPage);
     st.handle_key(NavKey::Select);
     assert_eq!(st.addon_url_input, "qQqQQq");
 
@@ -1821,6 +1852,11 @@ fn render_previews() {
     };
     gfx::render_player_overlay(&mut fb, &osd);
     save_png("/work/previews/player_osd.png", &fb);
+    gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+    let lines = ["\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}\u{060C} \u{0643}\u{064A}\u{0641} \u{062D}\u{0627}\u{0644}\u{0643}\u{061F}", "\u{0648}\u{0635}\u{0644}\u{062A} \u{0627}\u{0644}\u{0633}\u{0627}\u{0639}\u{0629} 10:30 \u{0625}\u{0644}\u{0649} New York (\u{0623}\u{0645}\u{0633}).", "\u{0644}\u{0627} \u{0623}\u{0639}\u{0631}\u{0641}!", "\u{06CC}\u{06C1} \u{0627}\u{0631}\u{062F}\u{0648} \u{06C1}\u{06D2}", "He said \u{0634}\u{0643}\u{0631}\u{0627} to me"];
+    gfx::render_subtitle(&mut fb, &lines.join("\n"), &style, 200);
+    save_png("/work/previews/arabic.png", &fb);
+    gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
     {
         let p = theme::Palette::for_theme(state.theme, state.oled_true_black);
         gfx::render_skip_button(&mut fb, "Skip Intro", None, false, &p);

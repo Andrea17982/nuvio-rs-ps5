@@ -84,6 +84,7 @@ python tools/install.py 192.168.1.50 --go    # does it
 | L1 / R1 | Switch tabs |
 | Square (while playing) | Audio and subtitles |
 | Left / Right (while playing) | Jump |
+| Square (on a keyboard) | Deletes the last letter |
 | Circle (while playing) | Hides the controls; again leaves the video |
 
 ## Good to know
@@ -95,7 +96,7 @@ python tools/install.py 192.168.1.50 --go    # does it
 - **What it contacts by itself:** Nuvio (once you sign in), Cinemeta, TVmaze (cast photos and episode lengths), your add-ons, and
   GitHub once a day for the newest version number (Settings, About turns that off).
   YouTube and Google's DNS only when you press Trailer.
-- **Known problems:** Arabic and some other scripts show as boxes in subtitles. DTS-HD MA is sent as 7.1 PCM.
+- **Known problems:** Hebrew, Chinese, Japanese, Korean and some other scripts show as boxes. DTS-HD MA is sent as 7.1 PCM.
 
 ## Build it yourself
 

@@ -56,12 +56,11 @@ pub fn canonicalize_addon_url(input: &str) -> Option<String> {
         Some((p, q)) => (p.trim_end_matches('/'), q),
         None => (no_frag.trim_end_matches('/'), ""),
     };
-    let clean_path = if path.len() >= MANIFEST_SUFFIX.len()
-        && path[path.len() - MANIFEST_SUFFIX.len()..].eq_ignore_ascii_case(MANIFEST_SUFFIX)
-    {
-        path[..path.len() - MANIFEST_SUFFIX.len()].trim_end_matches('/')
-    } else {
-        path
+    // `get`: the address can have a letter of several bytes at that place.
+    let cut = path.len().saturating_sub(MANIFEST_SUFFIX.len());
+    let clean_path = match path.get(cut..) {
+        Some(end) if end.eq_ignore_ascii_case(MANIFEST_SUFFIX) => path[..cut].trim_end_matches('/'),
+        _ => path,
     };
     if clean_path.is_empty() {
         return None;

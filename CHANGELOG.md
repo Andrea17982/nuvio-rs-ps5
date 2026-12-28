@@ -7,7 +7,21 @@
   before. Settings, Account, "Sync changes to your account" turns it off.
 - When a source does not start, up to two more from the list are tried. Settings can turn it off.
 - New setting "Start the last source": Play goes on with the source you used last. Off at first.
+- Arabic, Persian and Urdu text: subtitles, titles and add-ons, with joined letters from right to left.
+- Square deletes the last letter on every keyboard. Shift is now on L1.
 - Player: shows when the video ends, and no longer shows technical text. That is in the log.
+- Refreshing the add-ons without internet no longer removes their catalogs and sources.
+- An add-on address with certain letters no longer freezes the app, and a password inside a link stays out of the log.
+
+By [Andrea17982](https://github.com/Andrea17982), who also found the two bugs above:
+
+- Servers that go silent no longer block playback for good.
+- Jumping or changing the sound while paused works.
+- Pictures are loaded again after a network problem.
+- DVDRips are no longer tagged Dolby Vision, and direct links show their quality and size.
+- Embedded subtitles show all lines at once, without drawings.
+- One damaged title no longer empties the whole source list.
+- Broken or hostile servers can no longer crash the helpers with false sizes.
 
 ## 0.14.6
 

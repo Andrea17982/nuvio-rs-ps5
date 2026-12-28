@@ -48,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.7.4"
+#define SB_VERSION        "0.7.5"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -237,6 +237,9 @@ static int parse_url(const char *url, ParsedUrl *out) {
     char hostport[280];
     memcpy(hostport, p, hplen);
     hostport[hplen] = '\0';
+    /* "user:password@host": the login is not the host, and must not get into the log. */
+    char *at = strrchr(hostport, '@');
+    if (at) memmove(hostport, at + 1, strlen(at + 1) + 1);
 
     char *colon = strrchr(hostport, ':');
     if (colon) {

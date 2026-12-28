@@ -4775,6 +4775,9 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
             }
             Screen::Search => {
                 items.push((&[Cross], if SEARCH_KB.get(state.search_kb_idx) == Some(&"GO") { "Search" } else { "Type" }));
+                if !state.search_query.is_empty() {
+                    items.push((&[Square], "Delete"));
+                }
                 if !state.search_results.is_empty() {
                     items.push((&[R1], "Open first result"));
                 }
@@ -4808,7 +4811,8 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
             Screen::Addons => {
                 if state.addon_input_mode {
                     items.push((&[Cross], "Type"));
-                    items.push((&[Square], "Shift"));
+                    items.push((&[Square], "Delete"));
+                    items.push((&[L1], "Shift"));
                     items.push((&[Circle], "Cancel"));
                 } else {
                     if state.addons_focus < state.addons.len() {
@@ -5025,6 +5029,12 @@ fn ov_fade_v(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, rgb: u32, a
 }
 
 /// One subtitle line or more, `bottom_margin` above the edge.
+/// Width of a line, for the tests.
+#[allow(dead_code)]
+pub fn text_px(t: &str, px: f32) -> usize {
+    text_width_px(t, px, WEIGHT_REGULAR)
+}
+
 pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom_margin: usize) {
     let px = if style.font_size_1080p > 0 {
         style.font_size_1080p as f32

@@ -61,4 +61,5 @@ fn main() {
     println!("cargo:rerun-if-changed={}", pkg.join("third_party/stb_truetype.h").display());
     println!("cargo:rerun-if-changed={}", pkg.join("third_party/stb_image.h").display());
     println!("cargo:rerun-if-changed={}", pkg.join("assets/inter_variable_ttf.h").display());
+    println!("cargo:rerun-if-changed={}", pkg.join("nuvio_arabic.h").display());
 }
