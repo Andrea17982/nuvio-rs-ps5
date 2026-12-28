@@ -387,13 +387,14 @@ static int tcp_connect_host(const char *host, const char *port) {
     return fd;
 }
 
+/* Blocking sockets: EAGAIN means the time is up, so do not ask for another try. */
 static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     int fd = *(int *)ctx;
     for (;;) {
         ssize_t n = send(fd, buf, len, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_WRITE;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_TIMEOUT;
             sb_log("bio_send errno=%d", errno);
             return -1;
         }
@@ -407,7 +408,7 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
         ssize_t n = recv(fd, buf, len, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_READ;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_TIMEOUT;
             sb_log("bio_recv errno=%d", errno);
             return -1;
         }
@@ -1429,6 +1430,8 @@ static void handle_fetch(int cfd, const char *method, const char *query, const F
             send_json(cfd, 502, "Bad Gateway", "{\"error\":\"upstream connect failed\"}");
             return;
         }
+
+        set_timeouts(c->fd, 30); /* the app waits this long for slow add-ons */
 
         char req[SB_URL_MAX + 7168];
         char clen_line[64] = "";
