@@ -880,6 +880,7 @@ static int              g_user_id = 0xFF;
 static int              g_dv_profile = 0;
 static int              g_dv_has_rpu = 0;
 static int              g_stream_color_trc = 0;
+static int              g_stream_color_space = AVCOL_SPC_UNSPECIFIED;
 static int              g_stream_w = 0;
 static int              g_stream_h = 0;
 static char             g_vcodec_name[32];
@@ -957,6 +958,11 @@ void nuvio_player_set_hdr(int on, int peak) {
 static int picture_trc(const pp_frame *f) {
     if (g_stream_color_trc == AVCOL_TRC_SMPTE2084 || g_stream_color_trc == AVCOL_TRC_ARIB_STD_B67) return g_stream_color_trc;
     return f->color_trc > 0 ? f->color_trc : g_stream_color_trc;
+}
+
+/* The picture's own label first, then what the file says. */
+static int picture_space(const pp_frame *f) {
+    return f->color_space != AVCOL_SPC_UNSPECIFIED ? f->color_space : g_stream_color_space;
 }
 
 static void set_err(const char *msg, int rc) {
@@ -1635,6 +1641,7 @@ static int map_sws_fallback_frame(AVFrame *avf, pp_frame *out) {
     out->planes[1] = g_fb_u; out->strides[1] = w / 2;
     out->planes[2] = g_fb_v; out->strides[2] = w / 2;
     out->color_trc = (int)avf->color_trc;
+    out->color_space = (int)avf->colorspace;
     return 0;
 }
 
@@ -1815,6 +1822,7 @@ void nuvio_player_close(void) {
     g_bs_hold_until_us = 0;
     g_dv_has_rpu = 0;
     g_stream_color_trc = 0;
+    g_stream_color_space = AVCOL_SPC_UNSPECIFIED;
     g_paused = 0;
     g_eof_reached = 0;
     g_hdr_logged = -1;
@@ -1986,6 +1994,7 @@ int nuvio_player_open(const char *url, int user_id) {
     colour_from_headers(vpar);
     colour_from_dovi(vpar);
     g_stream_color_trc = (int)vpar->color_trc;
+    g_stream_color_space = (int)vpar->color_space;
     evo_agc_runtime_set_hdr_static_peak(colour_peak(vpar));
     g_dv_profile = evo_dovi_stream_profile(vpar);
     g_dv_has_rpu = evo_dovi_stream_has_rpu(vpar);
@@ -2578,7 +2587,7 @@ static int draw_picture(const pp_frame *frm, int trc, const uint32_t *osd_argb, 
         semi ? NULL : frm->planes[2], semi ? 0 : frm->strides[2],
         (int)frm->width, coded_h,
         (int)frm->width, (int)frm->height,
-        0 /* PP_ASPECT_FIT */, ten_bit, trc, is_direct,
+        0 /* PP_ASPECT_FIT */, ten_bit, trc, picture_space(frm), is_direct,
         (frm->pts_us != INT64_MIN) ? frm->pts_us : 0,
         frm->dovi);
     if (brc != 0) return brc;
