@@ -311,13 +311,14 @@ typedef struct {
     mbedtls_ssl_config conf;
 } UnConn;
 
+/* Blocking sockets: EAGAIN means the time is up, so do not ask for another try. */
 static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     int fd = *(int *)ctx;
     for (;;) {
         ssize_t n = send(fd, buf, len, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_WRITE;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_TIMEOUT;
             return -1;
         }
         return (int)n;
@@ -330,7 +331,7 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
         ssize_t n = recv(fd, buf, len, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_READ;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_TIMEOUT;
             return -1;
         }
         return (int)n;
@@ -1046,6 +1047,8 @@ static char *http_get_body(const char *url, size_t max_bytes, size_t *out_len) {
 
         UnConn c;
         if (unconn_connect(&c, &tc) != 0) return NULL;
+        struct timeval tv = { 30, 0 }; /* a search can take an indexer a while */
+        setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         char req[2800];
         int rn = snprintf(req, sizeof(req),
             "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ps5-usenet/%s\r\nConnection: close\r\n\r\n",
