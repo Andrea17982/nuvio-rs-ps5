@@ -25,6 +25,8 @@ fn subtitle_files() {
     assert_eq!(parse_any(ass), [SubtitleCue { start_ms: 1500, end_ms: 2000, text: String::from("Well, yes\nno") }]);
     assert_eq!(decode_text(b"caf\xe9 \x93x\x94"), "caf\u{e9} \u{201C}x\u{201D}");
     assert_eq!((decode_text(b"\xff\xfeH\0i\0"), decode_text(b"\xfe\xff\0H\0i")), (String::from("Hi"), String::from("Hi")));
+    let clean = |s: &str| { let mut o = String::new(); strip_markup(s, &mut o); o };
+    assert_eq!((clean("I <3 you").as_str(), clean("a < b, <i>c</i> > d").as_str(), clean("<00:01.500><c.x>Hi</c> <").as_str()), ("I <3 you", "a < b, c > d", "Hi <"));
     assert!(parse_any("<html>nothing</html>").is_empty() && parse_any("").is_empty());
 
     let item = |n: &str, d: bool| files::FileItem { name: String::from(n), dir: d, size: 9 };
