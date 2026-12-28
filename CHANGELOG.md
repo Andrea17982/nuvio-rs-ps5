@@ -8,7 +8,9 @@
 - When a source does not start, up to two more from the list are tried. Settings can turn it off.
 - New setting "Start the last source": Play goes on with the source you used last. Off at first.
 - Arabic, Persian and Urdu text: subtitles, titles and add-ons, with joined letters from right to left.
-- Square deletes the last letter on every keyboard. Shift is now on L1.
+- Keyboards work like the one of the console: Triangle is space, Square deletes (hold it for more), L2 is shift and R2
+  starts. The keys show these buttons.
+- Music notes in subtitles are drawn, not shown as boxes.
 - Player: shows when the video ends, and no longer shows technical text. That is in the log.
 - Closing the app no longer switches a TV that runs at 120 Hz to 60 Hz first.
 - Refreshing the add-ons without internet no longer removes their catalogs and sources.

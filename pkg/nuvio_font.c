@@ -158,10 +158,14 @@ static int nuvio_no_shape(int cp) {
 #include "nuvio_arabic.h"
 #include "assets/arabic_regular_ttf.h"
 #include "assets/arabic_semibold_ttf.h"
+#include "assets/notes_ttf.h"
 
 /* Letters Inter does not have come from Noto Sans Arabic: up to medium, and from semibold. */
 static stbtt_fontinfo g_arabic[2];
 static int g_arabic_ready;
+/* Music signs, common in subtitles, from Noto Sans Symbols. */
+static stbtt_fontinfo g_notes;
+static int g_notes_ready;
 
 static void nuvio_arabic_init(void) {
     const unsigned char *data[2] = { g_nuvio_arabic_regular_ttf, g_nuvio_arabic_semibold_ttf };
@@ -169,12 +173,17 @@ static void nuvio_arabic_init(void) {
     for (int i = 0; i < 2; ++i)
         if (!stbtt_InitFont(&g_arabic[i], data[i], stbtt_GetFontOffsetForIndex(data[i], 0))) ok = 0;
     g_arabic_ready = ok;
+    g_notes_ready = stbtt_InitFont(&g_notes, g_nuvio_notes_ttf, stbtt_GetFontOffsetForIndex(g_nuvio_notes_ttf, 0)) != 0;
 }
 
 /* The font that has this letter. Glyph 0 (a box) when none has. */
 static stbtt_fontinfo *nuvio_font_for(int cp, int weight, int *glyph) {
     stbtt_fontinfo *font = &g_fonts[nuvio_font_index(weight)];
     *glyph = stbtt_FindGlyphIndex(font, cp);
+    if (*glyph == 0 && cp >= 0x2669 && cp <= 0x266F && g_notes_ready) {
+        *glyph = stbtt_FindGlyphIndex(&g_notes, cp);
+        return &g_notes;
+    }
     if (*glyph == 0 && cp >= 0x600 && g_arabic_ready) {
         stbtt_fontinfo *ar = &g_arabic[weight > 500];
         int g = stbtt_FindGlyphIndex(ar, cp);

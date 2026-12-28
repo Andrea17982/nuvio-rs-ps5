@@ -1,7 +1,7 @@
 //! A controller without hands: presses buttons from a script, for tests.
 //!
 //! `/data/nuvio-rs/robot.txt` is read once at start and emptied. Words, split by
-//! spaces: `U D L R X O S T L1 R1` press a button, `R*5` five times, `R:2000`
+//! spaces: `U D L R X O S T L1 R1 L2 R2` press a button, `R*5` five times, `R:2000`
 //! holds it for 2 s, `w:500` waits, `pic:60000` waits for the first picture,
 //! `stop` leaves the player, `mark:name` writes the measurements to the log and
 //! `mark:shot1` saves the layer over the video.
@@ -58,6 +58,8 @@ fn parse(text: &str) -> Vec<Step> {
             "OPT" => io::BTN_OPTIONS,
             "L1" => io::BTN_L1,
             "R1" => io::BTN_R1,
+            "L2" => io::BTN_L2,
+            "R2" => io::BTN_R2,
             _ => 0,
         };
         for _ in 0..times {

@@ -84,7 +84,7 @@ python tools/install.py 192.168.1.50 --go    # does it
 | L1 / R1 | Switch tabs |
 | Square (while playing) | Audio and subtitles |
 | Left / Right (while playing) | Jump |
-| Square (on a keyboard) | Deletes the last letter |
+| On a keyboard | Triangle: space, Square: delete, L2: shift, R2: go |
 | Circle (while playing) | Hides the controls; again leaves the video |
 
 ## Good to know

@@ -2833,6 +2833,8 @@ fn run_interactive_ui(
                         Some(NavKey::Left)
                     } else if (held & ps5_io::BTN_RIGHT) != 0 || stick_right {
                         Some(NavKey::Right)
+                    } else if (held & ps5_io::BTN_SQUARE) != 0 && state.typing() {
+                        Some(NavKey::TracksShortcut) // keeps deleting
                     } else {
                         None
                     };
@@ -2864,6 +2866,10 @@ fn run_interactive_ui(
                         Some(NavKey::SearchShortcut)
                     } else if (pressed & ps5_io::BTN_SQUARE) != 0 {
                         Some(NavKey::TracksShortcut)
+                    } else if (pressed & ps5_io::BTN_L2) != 0 {
+                        Some(NavKey::Shift)
+                    } else if (pressed & ps5_io::BTN_R2) != 0 {
+                        Some(NavKey::Submit)
                     } else {
                         None
                     };
@@ -2881,7 +2887,8 @@ fn run_interactive_ui(
                             }
                         }
                     } else {
-                        held_dir = None;
+                        // Square was just pressed: it repeats only when it is held.
+                        held_dir = nav_key.filter(|k| *k == NavKey::TracksShortcut && state.typing());
                         hold_ticks = 0;
                     }
 

@@ -951,8 +951,30 @@ fn test_live_sources() {
         k.addon_url_input = "x.y".into();
         k.handle_key(NavKey::TracksShortcut);
         assert_eq!(k.addon_url_input, "x.");
-        k.handle_key(NavKey::PrevPage);
+        k.handle_key(NavKey::SearchShortcut); // does not leave for Search
+        assert!(k.addon_input_mode && k.screen == app::Screen::Addons);
+        k.handle_key(NavKey::Shift);
         assert!(k.addon_shift == app::ShiftState::Once);
+        assert_eq!(k.handle_key(NavKey::Submit), AppAction::AddAddonSubmit("x.".into()));
+        // Triangle is a space, R2 searches from any key, wide keys are one step.
+        let mut k = AppState::new();
+        k.focus_screen(app::Screen::Search);
+        k.search_query = "du".into();
+        k.handle_key(NavKey::SearchShortcut);
+        assert_eq!(k.search_query, "du ");
+        k.search_kb_idx = 50;
+        for want in ["SPC", "DEL", "GO", "GO"] {
+            k.handle_key(NavKey::Right);
+            assert_eq!(app::SEARCH_KB[k.search_kb_idx], want);
+        }
+        for want in ["DEL", "SPC", "CLR"] {
+            k.handle_key(NavKey::Left);
+            assert_eq!(app::SEARCH_KB[k.search_kb_idx], want);
+        }
+        assert_eq!(k.handle_key(NavKey::Submit), AppAction::SearchAddons("du".into()));
+        k.focus_screen(app::Screen::Home);
+        assert_eq!(k.handle_key(NavKey::Submit), AppAction::None);
+        assert!(app::SEARCH_KB.len() == 60 && app::URL_KB.len() == 60);
     }
     // An address with a letter of two bytes 14 bytes before the end.
     for pad in 10..16 {
@@ -1305,16 +1327,16 @@ fn run_tests() {
     st.screen = Screen::Addons;
     st.addon_input_mode = true;
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::PrevPage);
+    st.handle_key(NavKey::Shift);
     st.handle_key(NavKey::Select);
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::PrevPage);
+    st.handle_key(NavKey::Shift);
     st.addon_kb_idx = app::URL_KB.iter().position(|k| *k == "SHIFT").unwrap();
     st.handle_key(NavKey::Select);
     st.addon_kb_idx = app::KB_START;
     st.handle_key(NavKey::Select);
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::PrevPage);
+    st.handle_key(NavKey::Shift);
     st.handle_key(NavKey::Select);
     assert_eq!(st.addon_url_input, "qQqQQq");
 
@@ -1854,7 +1876,7 @@ fn render_previews() {
     gfx::render_player_overlay(&mut fb, &osd);
     save_png("/work/previews/player_osd.png", &fb);
     gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
-    let lines = ["\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}\u{060C} \u{0643}\u{064A}\u{0641} \u{062D}\u{0627}\u{0644}\u{0643}\u{061F}", "\u{0648}\u{0635}\u{0644}\u{062A} \u{0627}\u{0644}\u{0633}\u{0627}\u{0639}\u{0629} 10:30 \u{0625}\u{0644}\u{0649} New York (\u{0623}\u{0645}\u{0633}).", "\u{0644}\u{0627} \u{0623}\u{0639}\u{0631}\u{0641}!", "\u{06CC}\u{06C1} \u{0627}\u{0631}\u{062F}\u{0648} \u{06C1}\u{06D2}", "He said \u{0634}\u{0643}\u{0631}\u{0627} to me"];
+    let lines = ["\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}\u{060C} \u{0643}\u{064A}\u{0641} \u{062D}\u{0627}\u{0644}\u{0643}\u{061F}", "\u{0648}\u{0635}\u{0644}\u{062A} \u{0627}\u{0644}\u{0633}\u{0627}\u{0639}\u{0629} 10:30 \u{0625}\u{0644}\u{0649} New York (\u{0623}\u{0645}\u{0633}).", "\u{0644}\u{0627} \u{0623}\u{0639}\u{0631}\u{0641}!", "\u{06CC}\u{06C1} \u{0627}\u{0631}\u{062F}\u{0648} \u{06C1}\u{06D2}", "He said \u{0634}\u{0643}\u{0631}\u{0627} to me \u{266A} Singing \u{266B} \u{266C} \u{2669} \u{266D} \u{266F}"];
     gfx::render_subtitle(&mut fb, &lines.join("\n"), &style, 200);
     save_png("/work/previews/arabic.png", &fb);
     gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);

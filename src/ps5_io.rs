@@ -5,6 +5,8 @@
 use core::ffi::{c_int, c_void};
 
 pub const BTN_OPTIONS: u32 = 0x0000_0008;
+pub const BTN_L2: u32 = 0x0000_0100;
+pub const BTN_R2: u32 = 0x0000_0200;
 pub const BTN_L1: u32 = 0x0000_0400;
 pub const BTN_R1: u32 = 0x0000_0800;
 pub const BTN_UP: u32 = 0x0000_0010;

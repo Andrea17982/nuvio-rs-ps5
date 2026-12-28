@@ -127,6 +127,8 @@ pub enum NavKey {
     NextPage,       // R1
     SearchShortcut, // Triangle
     TracksShortcut, // Square
+    Shift,          // L2, only on a keyboard
+    Submit,         // R2, only on a keyboard
 }
 
 /// ContinueWatchingOptionsDialog.
@@ -458,19 +460,33 @@ pub const KB_START: usize = 10;
 pub const SEARCH_KB: &[&str] = &[
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
     "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
-    "A", "S", "D", "F", "G", "H", "J", "K", "L", "DEL",
-    "Z", "X", "C", "V", "B", "N", "M", "-", ".", ":",
-    "SPC", "CLR", "'", "&", "!", "?", ",", "_", "@", "GO",
+    "A", "S", "D", "F", "G", "H", "J", "K", "L", "'",
+    "Z", "X", "C", "V", "B", "N", "M", "-", "&", ":",
+    ".", ",", "!", "?", "_", "@", "#", "/", "+", "*",
+    "CLR", "CLR", "SPC", "SPC", "SPC", "SPC", "DEL", "DEL", "GO", "GO",
 ];
 
 pub const URL_KB: &[&str] = &[
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
     "q", "w", "e", "r", "t", "y", "u", "i", "o", "p",
-    "a", "s", "d", "f", "g", "h", "j", "k", "l", "DEL",
+    "a", "s", "d", "f", "g", "h", "j", "k", "l", "!",
     "z", "x", "c", "v", "b", "n", "m", ".", "-", "_",
     ":", "/", "?", "=", "&", "%", "+", "@", "~", "#",
-    "SHIFT", "CLR", "GO",
+    "SHIFT", "SHIFT", "CLR", "CLR", "DEL", "DEL", "DEL", "GO", "GO", "GO",
 ];
+
+/// First and last place of a key. A wide key is in the list once per column.
+pub fn kb_span(keys: &[&str], idx: usize) -> (usize, usize) {
+    let row = idx / KB_COLS * KB_COLS;
+    let (mut a, mut b) = (idx, idx);
+    while a > row && keys[a - 1] == keys[idx] {
+        a -= 1;
+    }
+    while b + 1 < (row + KB_COLS).min(keys.len()) && keys[b + 1] == keys[idx] {
+        b += 1;
+    }
+    (a, b)
+}
 
 /// One row down, clamped to the last key when the last row is shorter.
 fn kb_down(idx: usize, len: usize) -> usize {
@@ -2074,6 +2090,9 @@ impl AppState {
     }
 
     pub fn handle_key(&mut self, key: NavKey) -> AppAction {
+        if matches!(key, NavKey::Shift | NavKey::Submit) && !self.typing() {
+            return AppAction::None;
+        }
         if self.debrid_dialog {
             return self.handle_debrid_dialog(key);
         }
@@ -2093,7 +2112,7 @@ impl AppState {
             return self.handle_account(key);
         }
         if self.screen != Screen::Detail && self.screen != Screen::Streams {
-            if key == NavKey::SearchShortcut {
+            if key == NavKey::SearchShortcut && !self.typing() {
                 self.focus_screen(Screen::Search);
                 return AppAction::None;
             }
@@ -2338,6 +2357,7 @@ impl AppState {
     fn handle_home(&mut self, key: NavKey) -> AppAction {
         let row_len = self.home_row_len(self.home_row);
         match key {
+            NavKey::Shift | NavKey::Submit => {}
             NavKey::Left => {
                 if self.home_col == 0 {
                     self.open_sidebar(0);
@@ -2487,7 +2507,7 @@ impl AppState {
                 }
             }
             NavKey::Back => self.open_sidebar(1),
-            NavKey::PrevPage | NavKey::NextPage | NavKey::SearchShortcut | NavKey::TracksShortcut => {}
+            NavKey::PrevPage | NavKey::NextPage | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }
@@ -2561,7 +2581,7 @@ impl AppState {
                 let idx = row.indices[row.col];
                 return self.select_detail(idx);
             }
-            NavKey::SearchShortcut | NavKey::TracksShortcut => {}
+            NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }
@@ -2574,20 +2594,21 @@ impl AppState {
             return self.handle_recent(focus, key);
         }
         let cols = KB_COLS;
+        let (first, last) = kb_span(SEARCH_KB, self.search_kb_idx);
         match key {
-            NavKey::Right if self.search_kb_idx % cols == cols - 1 && self.shows_recent_searches() => {
+            NavKey::Right if last % cols == cols - 1 && self.shows_recent_searches() => {
                 self.recent_focus = Some(1);
             }
             NavKey::Left => {
-                if self.search_kb_idx % cols == 0 {
+                if first % cols == 0 {
                     self.open_sidebar(2);
                 } else {
-                    self.search_kb_idx -= 1;
+                    self.search_kb_idx = first - 1;
                 }
             }
             NavKey::Right => {
-                if self.search_kb_idx % cols != cols - 1 && self.search_kb_idx + 1 < SEARCH_KB.len() {
-                    self.search_kb_idx += 1;
+                if last % cols != cols - 1 {
+                    self.search_kb_idx = last + 1;
                 }
             }
             NavKey::Up => {
@@ -2627,12 +2648,19 @@ impl AppState {
                 }
             }
             NavKey::Back => self.open_sidebar(2),
-            // Square deletes, like on the keyboard of the console.
+            // The buttons of the console's own keyboard.
+            NavKey::Submit => return self.submit_search(),
+            NavKey::SearchShortcut => {
+                if self.search_query.len() < 48 {
+                    self.search_query.push(' ');
+                }
+                self.filter_search();
+            }
             NavKey::TracksShortcut => {
                 self.search_query.pop();
                 self.filter_search();
             }
-            NavKey::PrevPage | NavKey::SearchShortcut => {}
+            NavKey::PrevPage | NavKey::Shift => {}
         }
         AppAction::None
     }
@@ -2730,7 +2758,7 @@ impl AppState {
                     _ => return AppAction::PlayTrailer,
                 },
                 NavKey::Up => {}
-                NavKey::PrevPage | NavKey::NextPage | NavKey::TracksShortcut | NavKey::Back | NavKey::SearchShortcut => {}
+                NavKey::PrevPage | NavKey::NextPage | NavKey::TracksShortcut | NavKey::Back | NavKey::SearchShortcut | NavKey::Shift | NavKey::Submit => {}
             },
             DetailSection::Seasons => match key {
                 NavKey::Left => {
@@ -2871,7 +2899,7 @@ impl AppState {
                     self.stream_idx = 0;
                 }
             }
-            NavKey::Back | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Select | NavKey::PrevPage | NavKey::NextPage => {}
+            NavKey::Back | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Select | NavKey::PrevPage | NavKey::NextPage | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }
@@ -2882,6 +2910,7 @@ impl AppState {
         }
         let add_row = self.addons.len();
         match key {
+            NavKey::Shift | NavKey::Submit => {}
             NavKey::Up => {
                 self.addons_focus = self.addons_focus.saturating_sub(1);
             }
@@ -2921,15 +2950,16 @@ impl AppState {
 
     fn handle_addon_input(&mut self, key: NavKey) -> AppAction {
         let cols = KB_COLS;
+        let (first, last) = kb_span(URL_KB, self.addon_kb_idx);
         match key {
             NavKey::Left => {
-                if self.addon_kb_idx % cols != 0 {
-                    self.addon_kb_idx -= 1;
+                if first % cols != 0 {
+                    self.addon_kb_idx = first - 1;
                 }
             }
             NavKey::Right => {
-                if self.addon_kb_idx + 1 < URL_KB.len() {
-                    self.addon_kb_idx += 1;
+                if last % cols != cols - 1 {
+                    self.addon_kb_idx = last + 1;
                 }
             }
             NavKey::Up => {
@@ -2940,16 +2970,10 @@ impl AppState {
             NavKey::Down => {
                 self.addon_kb_idx = kb_down(self.addon_kb_idx, URL_KB.len());
             }
-            NavKey::Select | NavKey::NextPage => {
+            NavKey::Select => {
                 let k = URL_KB[self.addon_kb_idx.min(URL_KB.len() - 1)];
                 match k {
-                    "GO" => {
-                        let url = String::from(self.addon_url_input.trim());
-                        if !url.is_empty() {
-                            self.status_line = String::from("Fetching add-on manifest...");
-                            return AppAction::AddAddonSubmit(url);
-                        }
-                    }
+                    "GO" => return self.submit_addon_url(),
                     "DEL" => {
                         self.addon_url_input.pop();
                     }
@@ -2979,10 +3003,27 @@ impl AppState {
             NavKey::TracksShortcut => {
                 self.addon_url_input.pop();
             }
-            NavKey::PrevPage => self.cycle_shift(),
+            NavKey::Shift => self.cycle_shift(),
+            NavKey::Submit => return self.submit_addon_url(),
             _ => {}
         }
         AppAction::None
+    }
+
+    fn submit_addon_url(&mut self) -> AppAction {
+        let url = String::from(self.addon_url_input.trim());
+        if url.is_empty() {
+            return AppAction::None;
+        }
+        self.status_line = String::from("Fetching add-on manifest...");
+        AppAction::AddAddonSubmit(url)
+    }
+
+    /// A keyboard is open: Triangle, Square, L2 and R2 type.
+    pub fn typing(&self) -> bool {
+        !self.sidebar_focused
+            && ((self.screen == Screen::Search && !self.search_full && self.recent_focus.is_none())
+                || (self.screen == Screen::Addons && self.addon_input_mode))
     }
 
     /// Off -> next letter -> caps lock -> off.
@@ -3200,6 +3241,7 @@ impl AppState {
         let row = self.focused_setting();
         let slider = row.as_ref().map_or(false, |r| r.kind == SettingKind::Slider);
         match key {
+            NavKey::Shift | NavKey::Submit => {}
             NavKey::Left | NavKey::Right if slider => {
                 if let Some(r) = row {
                     self.adjust_slider(r.id, key == NavKey::Right);
