@@ -32,7 +32,7 @@ have a look before you trust it.
 - **Looks and works like Nuvio on a TV**: Home, Discover, Search, Library, title pages, cast,
   episodes, profiles with PIN.
 - **Your Nuvio account**: sign in with a QR code. Add-ons, library and Continue Watching come along.
-  Sending changes back to your account is off until you turn it on.
+  What you watch and save on the PS5 goes back to your account. Settings, Account turns that off.
 - **Stremio add-ons**, **TorBox**, and **Usenet** with your own provider.
 - **Films from a USB drive** (exFAT or FAT32), including subtitle files next to the film.
 - **Video**: H.264, HEVC and VP9 up to 4K, AV1 in software, HDR10. Dolby Vision files play as HDR10
@@ -84,6 +84,7 @@ python tools/install.py 192.168.1.50 --go    # does it
 | L1 / R1 | Switch tabs |
 | Square (while playing) | Audio and subtitles |
 | Left / Right (while playing) | Jump |
+| Circle (while playing) | Hides the controls; again leaves the video |
 
 ## Good to know
 

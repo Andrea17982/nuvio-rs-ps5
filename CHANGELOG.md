@@ -1,5 +1,14 @@
 # Changes
 
+## 0.14.7
+
+- Player: Circle hides the controls, also while paused. Press it again to leave the video.
+- What you watch and save on the PS5 now goes to your Nuvio account, so your other Nuvio apps show it too. This was off
+  before. Settings, Account, "Sync changes to your account" turns it off.
+- When a source does not start, up to two more from the list are tried. Settings can turn it off.
+- New setting "Start the last source": Play goes on with the source you used last. Off at first.
+- Player: shows when the video ends, and no longer shows technical text. That is in the log.
+
 ## 0.14.6
 
 - Soft menu sounds for moving, selecting and going back. Settings, Appearance: Off, Soft or Normal. Never during a video.

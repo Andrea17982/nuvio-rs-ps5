@@ -90,10 +90,18 @@ fn sharing() {
     st.detail_action_idx = 1;
     let id = st.metas[film].id.clone();
     // off: stays here, nothing to send
+    assert!(st.share);
+    st.set_share(false);
     st.handle_key(NavKey::Select);
     assert!(st.in_library() && st.outbox.ops.is_empty() && st.library.items[0].local);
     assert!(st.record_progress(600_000, 6_000_000, false) && st.outbox.ops.is_empty());
     // on: what is here goes too
+    let saved = |st: &AppState| st.outbox.ops.iter().filter(|o| o.what == What::Save).count();
+    // the default after an update: saved titles go, old positions stay
+    st.queue_saved();
+    st.queue_saved();
+    assert_eq!((saved(&st), st.outbox.ops.len()), (1, 1));
+    st.outbox.ops.clear();
     st.set_share(true);
     let kinds = |st: &AppState| st.outbox.ops.iter().map(|o| o.what).collect::<Vec<_>>();
     assert_eq!(kinds(&st), [What::Save, What::Progress]);
@@ -156,11 +164,29 @@ fn sharing() {
     st.handle_key(NavKey::Back);
     assert_eq!((st.screen, st.sidebar_idx), (Screen::Library, 3));
     let mut again = AppState::new();
-    assert!(!again.share && again.settings_skip);
-    st.share = true;
+    assert!(again.share && again.settings_skip && again.settings_next_source);
+    st.share = false;
     st.settings_skip = false;
+    st.settings_next_source = false;
+    st.settings_start_last = true;
     again.apply_settings_json(st.settings_to_json().as_bytes());
-    assert!(again.share && !again.settings_skip);
+    assert!(!again.share && !again.share_notice && !again.settings_skip && !again.settings_next_source && again.settings_start_last);
+    // settings from 0.14.6: on for everyone, and only who had it off is told
+    for (old, told) in [(&b"{\"share\":false}"[..], true), (b"{\"share\":true}", false), (b"{}", false)] {
+        again.apply_settings_json(old);
+        assert_eq!((again.share, again.share_notice), (true, told));
+    }
+    assert!(crate::gfx::toast_fits(crate::app::SYNC_NOTICE));
+    // controls of the player: Circle sends them away, also while paused; a button brings them back
+    let mut bar = crate::app::PlayerBar::default();
+    assert!(!bar.on(0, false) && bar.on(0, true));
+    bar.show(5000);
+    assert!(bar.on(4999, false) && !bar.on(5000, false));
+    bar.hide();
+    bar.linger(9000);
+    assert!(!bar.on(100, false) && !bar.on(100, true));
+    bar.show(5000);
+    assert!(bar.on(100, false) && bar.on(6000, true));
     println!("PASS files: library and sharing");
 }
 

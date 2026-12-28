@@ -5084,16 +5084,11 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             badges.push("AV1");
         } else if hud_u.contains("AVC") || hud_u.contains("h264") {
             badges.push("H.264");
-        } else {
-            badges.push("VIDEO");
         }
         if hud_u.contains("DV") {
             badges.push("DOLBY VISION");
         } else if hud_u.contains("HDR10") || hud_u.contains("HDR") {
             badges.push("HDR10");
-        }
-        if hud_u.contains("HW") || hud_u.contains("VDEC2") {
-            badges.push("HW VDEC2");
         }
         if hud_u.contains("4K") || hud_u.contains("3840") || hud_u.contains("2160") {
             badges.push("4K");
@@ -5134,8 +5129,8 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         draw_text_shadow_weight(fb, left, 966, osd.position_text, 15.0, C_WHITE, WEIGHT_MEDIUM, 1);
         let dur_w = text_width_px(osd.duration_text, 15.0, WEIGHT_MEDIUM);
         draw_text_shadow_weight(fb, right.saturating_sub(dur_w), 966, osd.duration_text, 15.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
-        // HUD + track info
-        let hud_line = format!("{}   ·   Audio: {}   ·   Subtitles: {}", fit_text(osd.hud, 14.0, WEIGHT_REGULAR, 1050), osd.audio_label, osd.sub_label);
+        // Track info. The technical line is in the log.
+        let hud_line = format!("Audio: {}   ·   Subtitles: {}", osd.audio_label, osd.sub_label);
         draw_text_shadow_weight(fb, left, 998, &hud_line, 14.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
         // Controls hint
         draw_prompts(fb, left, 1046, &[
@@ -5143,7 +5138,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             (&[Pad::DpadH], "Seek (hold: faster)"),
             (&[Pad::L1, Pad::R1], "60 s"),
             (&[Pad::Square], "Audio & Subtitles"),
-            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else { "Back" }),
+            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.spinner.is_some() { "Back" } else { "Hide" }),
         ]);
     }
     if let Some(ms) = osd.spinner {

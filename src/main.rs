@@ -1,4 +1,4 @@
-//! nuvio-rs v0.14.6 — Nuvio Android TV port for PS5 (PPSA98787).
+//! nuvio-rs v0.14.7 — Nuvio Android TV port for PS5 (PPSA98787).
 //! Native Rust UI (no browser) backed by the verified EVO AGC GPU 4K HDR10/DV
 //! player, libSceVideodec2 hardware decode, FFmpeg/libdav1d, and libSceAudioOut.
 
@@ -715,6 +715,8 @@ fn load_progress(state: &mut AppState, acc: &Account) {
     state.outbox = share::Outbox::load(state.progress.beside("outbox"));
     if !state.share {
         state.outbox.ops.clear();
+    } else if acc.signed_in() && acc.profile != 0 {
+        state.queue_saved();
     }
     state.files.load_marks();
     state.rebuild_home();
@@ -768,8 +770,9 @@ fn start_sync(state: &mut AppState, acc: &Account) {
 fn sign_out(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &mut AddonStore, acc: &mut Account) {
     *acc = Account::default();
     let _ = acc.save();
-    // The next person decides for themselves.
-    state.set_share(false);
+    // What was not sent stays behind with this account.
+    state.outbox.ops.clear();
+    state.share_dirty = true;
     let _ = save_shared(state);
     state.recent_searches.clear();
     state.settings_dirty = true;
@@ -885,6 +888,10 @@ fn finish_sync(
                         state.toast = state.account_message.clone();
                         fetch_manifests(feeds, store);
                         reload_catalogs(fd, state, feeds, store);
+                    }
+                    if core::mem::take(&mut state.share_notice) {
+                        state.settings_dirty = true;
+                        state.toast = String::from(app::SYNC_NOTICE);
                     }
                 }
             }
@@ -1537,6 +1544,16 @@ fn unix_now() -> i64 {
     unsafe { time(core::ptr::null_mut()) }
 }
 
+/// The time zone (with summer time) in minutes and the 24-hour clock, as set on the PS5.
+fn wall_clock() -> Option<(i64, bool)> {
+    let get = |id: c_int| {
+        let mut v: c_int = 0;
+        (unsafe { ps5_io::sceSystemServiceParamGetInt(id, &mut v) } == 0).then_some(v as i64)
+    };
+    let zone = get(4).filter(|z| (-840..=840).contains(z))?;
+    Some((zone + if get(5).unwrap_or(0) == 1 { 60 } else { 0 }, get(3).unwrap_or(1) == 1))
+}
+
 /// Applies the answer of a sign-in check. Returns true when the screen changed.
 fn debrid_answer(fd: c_int, state: &mut AppState, dcfg: &mut DebridConfig, step: TokenResult) -> bool {
     match step {
@@ -2153,7 +2170,9 @@ unsafe fn run_playback_loop(
     }
     let fill_t0 = nuvio_now_ms();
     let mut paused = false;
-    let mut osd_until = 0i64;
+    let mut bar = app::PlayerBar::default();
+    let wall = wall_clock();
+    log_bytes(fd, format!("[nuvio-rs] clock: {:?} now {}", wall, wall.map_or_else(String::new, |(z, h)| app::clock(unix_now(), z, h))).as_bytes());
     let mut hud_buf = [0u8; 256];
     let mut hud = String::new();
     let mut hud_at = 0i64;
@@ -2219,7 +2238,7 @@ unsafe fn run_playback_loop(
             if !filling && nuvio_player_frame_ready() != 0 {
                 loading = false;
                 robot::picture_shown();
-                osd_until = now + OSD_MS;
+                bar.show(now + OSD_MS);
                 dirty = true;
                 log_bytes(fd, format!("[nuvio-rs] first picture after {} ms", now - t0).as_bytes());
             } else if nuvio_player_ended() != 0 {
@@ -2336,7 +2355,7 @@ unsafe fn run_playback_loop(
         }
         let pressed = if skipped { 0 } else { pressed };
         if pressed != 0 {
-            osd_until = now + OSD_MS;
+            bar.show(now + OSD_MS);
             dirty = true;
         }
         if track_menu {
@@ -2421,7 +2440,11 @@ unsafe fn run_playback_loop(
         } else {
             if pressed & ps5_io::BTN_CIRCLE != 0 {
                 if scrub.take().is_none() {
-                    break;
+                    // First the controls go away, then the player. A stuck video is left at once.
+                    if !osd_was_on || wait_since != 0 {
+                        break;
+                    }
+                    bar.hide();
                 }
             }
             let mut commit = false;
@@ -2494,7 +2517,7 @@ unsafe fn run_playback_loop(
                 log_bytes(fd, format!("[nuvio-rs] picture back after {} ms", now - wait_since).as_bytes());
             }
             wait_since = 0;
-            osd_until = osd_until.max(now + 1500);
+            bar.linger(now + 1500);
             dirty = true;
         }
         let spinner = if waiting && now - wait_since > 250 { Some(now as u32) } else { None };
@@ -2506,8 +2529,12 @@ unsafe fn run_playback_loop(
         if now - hud_at > 1000 {
             hud_at = now;
             nuvio_player_get_hud(hud_buf.as_mut_ptr() as *mut c_char, hud_buf.len() as c_int);
+            let first = hud.is_empty();
             hud.clear();
             hud.push_str(cstr_to_str(hud_buf.as_ptr() as *const c_char));
+            if first {
+                log_bytes(fd, format!("[nuvio-rs] picture: {}", hud).as_bytes());
+            }
         }
         if now - sub_at > 60 {
             sub_at = now;
@@ -2529,7 +2556,7 @@ unsafe fn run_playback_loop(
             }
         }
 
-        let osd_on = now < osd_until || paused || scrub.is_some() || waiting && now - wait_since > 250;
+        let osd_on = bar.on(now, paused) || scrub.is_some() || waiting && now - wait_since > 250;
         let shown_pos = scrub.unwrap_or(pos_ms);
         if osd_on && shown_pos / 1000 != shown_sec {
             shown_sec = shown_pos / 1000;
@@ -2572,7 +2599,10 @@ unsafe fn run_playback_loop(
                     Some(o) if sub_sel >= extras::OUTSIDE => join_dot(app::language_name(&o.lang), &fit_owned(&o.title, 40)),
                     _ => name_of(sub_sel).map_or_else(|| String::from("Off"), |t| subtitle_track_name(t)),
                 };
-                let dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
+                let mut dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
+                if let Some((zone, day24)) = wall.filter(|_| dur_ms > 0) {
+                    dur_text.push_str(&format!("   ·   Ends at {}", app::clock(unix_now() + (dur_ms - shown_pos).max(0) / 1000, zone, day24)));
+                }
                 gfx::render_player_overlay(osd_fb, &PlayerOsd {
                     title,
                     subtitle: subtitle_label,
@@ -2856,6 +2886,12 @@ fn run_interactive_ui(
                         hold_ticks = 0;
                     }
 
+                    // The source used last has answered: as if Cross was pressed on it.
+                    if nav_key.is_none() && state.auto_source_ready() {
+                        log_bytes(fd, b"[nuvio-rs] starting the source used last");
+                        nav_key = Some(NavKey::Select);
+                    }
+
                     if let Some(k) = nav_key {
                         let steps = if turbo && matches!(k, NavKey::Up | NavKey::Down | NavKey::Left | NavKey::Right) { 2 } else { 1 };
                         for step in 0..steps {
@@ -2880,6 +2916,7 @@ fn run_interactive_ui(
                             }
                             dirty = true;
                             let mut next = Some(action);
+                            let mut tries = 0;
                             while let Some(action) = next.take() {
                                 let mut screen = None;
                                 let mut source = String::new();
@@ -3014,6 +3051,12 @@ fn run_interactive_ui(
                                     // Nothing was shown: put the focus on the next source.
                                     if r.pos_ms == 0 && file_from.is_none() && state.stream_idx + 1 < state.filtered_stream_indices().len() {
                                         state.stream_idx += 1;
+                                        tries += 1;
+                                        if state.settings_next_source && tries < 3 {
+                                            next = state.filtered_stream_indices().get(state.stream_idx).map(|&i| AppAction::PlayStream(i));
+                                            log_bytes(fd, format!("[nuvio-rs] did not start ({}), trying the next source", r.error).as_bytes());
+                                            state.toast.clear();
+                                        }
                                     }
                                 }
                                 state.status_line = r.status;
@@ -3261,7 +3304,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         log_bytes(
             fd,
             format!(
-                "[nuvio-rs] v0.14.6 booted (metas={} addons={} theme={})",
+                "[nuvio-rs] v0.14.7 booted (metas={} addons={} theme={})",
                 state.metas.len(),
                 store.addons.len(),
                 state.theme.label()
@@ -3348,7 +3391,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
             log_bytes(
                 fd,
                 format!(
-                    "[nuvio-rs] headless v0.14.6 rendered {}/{} screens ok (metas={} streams={})",
+                    "[nuvio-rs] headless v0.14.7 rendered {}/{} screens ok (metas={} streams={})",
                     8,
                     8,
                     state.metas.len(),

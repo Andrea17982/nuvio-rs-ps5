@@ -1,7 +1,7 @@
 //! The library, and what waits to be sent to the Nuvio account.
 //!
-//! The library is always readable. Nothing is written to the account unless the
-//! owner turned "Share with your TV" on: only then `Outbox` gets anything to send.
+//! The library is always readable. Changes go to the account while "Sync changes to
+//! your account" is on, which it is unless turned off: only then `Outbox` gets anything.
 //! The requests are the ones `SupabaseLibrarySyncRemoteDataSource.kt`,
 //! `WatchProgressSyncService.kt` and `WatchedItemsSyncService.kt` make.
 

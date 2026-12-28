@@ -7,7 +7,7 @@ python build.py images     # the build tools, once
 python build.py helpers    # the two helper programs
 python build.py app        # the app itself
 python build.py test       # tests on the PC, pictures of every screen in previews/
-python tools/make_release.py 0.14.6
+python tools/make_release.py 0.14.7
 ```
 
 The finished app is `pkg/PPSA98787`; the zip lands in `dist/`.

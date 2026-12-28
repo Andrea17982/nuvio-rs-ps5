@@ -2,7 +2,7 @@
 //! (`AuthManager.kt`, `AccountViewModel.kt`, `AddonSyncService.kt`, `ProfileSyncService.kt`).
 //!
 //! Reading is always on. The only things written are the ones in `share::Op`, and
-//! those exist only while "Share with your TV" is on.
+//! those exist only while "Sync changes to your account" is on.
 //!
 //! PRIVACY: tokens, the device nonce and add-on links are secrets. Never log them.
 

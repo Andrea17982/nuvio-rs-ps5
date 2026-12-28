@@ -848,6 +848,35 @@ fn test_live_sources() {
     let sizes: Vec<u64> = st.filtered_stream_indices().iter().map(|&i| st.streams[i].size_mb).collect();
     assert_eq!(sizes, [3520, 9510, 3880, 3140, 900]);
     assert_eq!(st.stream_pinned, "http://t/2");
+    // "Start the last source": plays it once, and any button on the list stops that.
+    assert!(!st.auto_source_ready());
+    st.auto_source = true;
+    st.stream_idx = 3;
+    assert!(st.auto_source_ready() && st.stream_idx == 0 && !st.auto_source);
+    assert!(matches!(st.handle_key(NavKey::Select), app::AppAction::PlayStream(i) if st.streams[i].url == "http://t/2"));
+    st.auto_source = true;
+    st.handle_key(NavKey::Down);
+    assert!(!st.auto_source_ready());
+    st.stream_idx = 0;
+    {
+        let mut s2 = AppState::new();
+        s2.select_detail(0);
+        let id = s2.metas[0].id.clone();
+        s2.detail_action_idx = 0;
+        s2.settings_start_last = true;
+        assert!(s2.handle_key(NavKey::Select) == app::AppAction::LoadStreamsForDetail && !s2.auto_source);
+        s2.handle_key(NavKey::Back);
+        s2.choices.set(Choice::new(&id, &e1));
+        assert!(s2.handle_key(NavKey::Select) == app::AppAction::LoadStreamsForDetail && s2.auto_source);
+        // Still looking, then everything answered without it.
+        assert!(!s2.auto_source_ready() && s2.auto_source);
+        s2.begin_sources(vec!["U".to_string()]);
+        s2.source_result(0, Some(vec![mk("http://u/9", "Other.2160p", 9000)]));
+        s2.loading = false;
+        assert!(!s2.auto_source_ready() && !s2.auto_source);
+    }
+    let noon = 1_800_014_400 / 86_400 * 86_400 + 12 * 3600;
+    assert_eq!([app::clock(noon, 0, true), app::clock(noon, 0, false), app::clock(noon, -725, false), app::clock(noon, 720, false), app::clock(noon, 330, true)], ["12:00", "12:00 PM", "11:55 PM", "12:00 AM", "17:30"]);
     println!("PASS one source like last time, the rest by size");
 
     // The update notice.
@@ -1719,7 +1748,7 @@ fn render_previews() {
         paused: false,
         progress: 0.42,
         position_text: "00:42:16",
-        duration_text: "02:49:00",
+        duration_text: "02:49:00   ·   Ends at 23:40",
         osd_visible: true,
         subtitle_text: "Do not go gentle\ninto that good night.",
         sub_style: &style,

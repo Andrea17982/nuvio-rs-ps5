@@ -283,6 +283,8 @@ pub enum SettingId {
     Sort,
     AutoplayNext,
     SkipIntro,
+    NextSource,
+    StartLast,
     Share,
     PreferDv,
     Hdr,
@@ -500,9 +502,53 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
     "About",
 ];
 
-pub const VERSION: &str = "0.14.6";
+pub const VERSION: &str = "0.14.7";
+pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";
 /// How often GitHub is asked for the newest version, in seconds.
 pub const UPDATE_EVERY: i64 = 24 * 3600;
+
+/// Unix seconds as the time on the wall.
+pub fn clock(utc: i64, zone_min: i64, day24: bool) -> String {
+    let m = (utc.div_euclid(60) + zone_min).rem_euclid(1440);
+    let (h, m) = (m / 60, m % 60);
+    if day24 {
+        format!("{:02}:{:02}", h, m)
+    } else {
+        format!("{}:{:02} {}", (h + 11) % 12 + 1, m, if h < 12 { "AM" } else { "PM" })
+    }
+}
+
+/// When the controls of the player are on screen.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlayerBar {
+    until: i64,
+    hidden: bool,
+}
+
+impl PlayerBar {
+    /// Any button brings them back.
+    pub fn show(&mut self, until: i64) {
+        self.until = self.until.max(until);
+        self.hidden = false;
+    }
+
+    /// Circle: away at once, also while paused.
+    pub fn hide(&mut self) {
+        self.until = 0;
+        self.hidden = true;
+    }
+
+    /// After a wait they stay a little longer, unless they were sent away.
+    pub fn linger(&mut self, until: i64) {
+        if !self.hidden {
+            self.until = self.until.max(until);
+        }
+    }
+
+    pub fn on(&self, now: i64, paused: bool) -> bool {
+        now < self.until || paused && !self.hidden
+    }
+}
 
 /// "v0.14.6" or "0.14.6" as numbers. Anything else is not a version.
 pub fn version_of(text: &str) -> Option<[u32; 3]> {
@@ -612,6 +658,8 @@ pub struct AppState {
     pub library_filter: Option<usize>,
     pub outbox: Outbox,
     pub share: bool,
+    /// Say once that changes go to the account now.
+    pub share_notice: bool,
     /// The library or the outbox has to be saved.
     pub share_dirty: bool,
     pub streams: Vec<StreamEntry>,
@@ -647,6 +695,12 @@ pub struct AppState {
     pub sub_color_idx: usize,
     pub settings_autoplay: bool,
     pub settings_skip: bool,
+    /// A source that does not start: go on with the next one.
+    pub settings_next_source: bool,
+    /// Play goes on with the source used last instead of waiting for a choice.
+    pub settings_start_last: bool,
+    /// That source is being waited for; any button on the list ends it.
+    pub auto_source: bool,
     pub settings_prefer_dv: bool,
     pub settings_hdr: bool,
     /// Index in `HDR_PEAKS`.
@@ -793,7 +847,8 @@ impl AppState {
             library_idx: 0,
             library_filter: None,
             outbox: Outbox::default(),
-            share: false,
+            share: true,
+            share_notice: false,
             share_dirty: false,
             streams: Vec::new(),
             stream_idx: 0,
@@ -819,6 +874,9 @@ impl AppState {
             sub_color_idx: 0,
             settings_autoplay: false,
             settings_skip: true,
+            settings_next_source: true,
+            settings_start_last: false,
+            auto_source: false,
             settings_prefer_dv: false,
             settings_hdr: true,
             hdr_peak: 0,
@@ -1006,6 +1064,8 @@ impl AppState {
         self.screen = Screen::Streams;
         self.sidebar_focused = false;
         self.streams.clear();
+        self.stream_pinned.clear();
+        self.auto_source = false;
         self.stream_idx = 0;
         self.stream_filter_idx = 0;
         self.loading = true;
@@ -1095,6 +1155,27 @@ impl AppState {
 
     pub fn is_last_used(&self, s: &StreamEntry) -> bool {
         self.current_detail_meta().and_then(|m| self.choices.find(&m.id)).map_or(false, |c| c.is(s))
+    }
+
+    /// True once, when the source used last is there: the list then has the focus on it.
+    pub fn auto_source_ready(&mut self) -> bool {
+        if !self.auto_source || self.screen != Screen::Streams {
+            return false;
+        }
+        if self.stream_pinned.is_empty() {
+            // Everything answered without it: the choice is the user's.
+            self.auto_source = self.loading || self.sources_loading();
+            return false;
+        }
+        self.auto_source = false;
+        let list = self.filtered_stream_indices();
+        match list.iter().position(|&i| self.streams[i].url == self.stream_pinned) {
+            Some(at) => {
+                self.stream_idx = at;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn sources_loading(&self) -> bool {
@@ -1444,6 +1525,17 @@ impl AppState {
         }
         for e in self.progress.entries.iter().rev().filter(|e| !e.remote && !e.pending && e.dur_ms > 0).cloned().collect::<Vec<_>>() {
             self.outbox.push(Self::entry_op(&e, What::Progress));
+        }
+    }
+
+    /// Titles saved here that the account does not know yet. Old positions are not
+    /// sent: the account may have newer ones.
+    pub fn queue_saved(&mut self) {
+        for item in self.library.items.iter().rev().filter(|i| i.local).cloned().collect::<Vec<_>>() {
+            if !self.outbox.ops.iter().any(|o| o.what == What::Save && o.item.id == item.id) {
+                self.outbox.push(Op { what: What::Save, item, ..Op::default() });
+                self.share_dirty = true;
+            }
         }
     }
 
@@ -2039,8 +2131,17 @@ impl AppState {
             Screen::Home => self.handle_home(key),
             Screen::Discover => self.handle_discover(key),
             Screen::Search => self.handle_search(key),
-            Screen::Detail => self.handle_detail(key),
-            Screen::Streams => self.handle_streams(key),
+            Screen::Detail => {
+                let action = self.handle_detail(key);
+                if action == AppAction::LoadStreamsForDetail && self.settings_start_last {
+                    self.auto_source = self.current_detail_meta().map_or(false, |m| self.choices.find(&m.id).is_some());
+                }
+                action
+            }
+            Screen::Streams => {
+                self.auto_source = false;
+                self.handle_streams(key)
+            }
             Screen::Addons => self.handle_addons(key),
             Screen::UsenetSetup => self.handle_usenet(key),
             Screen::Files => self.handle_files(key),
@@ -2975,7 +3076,7 @@ impl AppState {
                 if self.account_signed_in {
                     rows.push(row(Id::SyncNow, Action, "Sync now", "Get add-on changes made on another device", String::from(if self.account_busy { "Syncing..." } else { "" })));
                     rows.push(row(Id::SwitchProfile, Action, "Switch profile", "Each profile has its own add-ons and Continue Watching", if self.account_profile_name.is_empty() { String::from("Not chosen") } else { self.account_profile_name.clone() }));
-                    rows.push(row(Id::Share, Toggle(self.share), "Share with your TV", "Sends what you watch and save here to your Nuvio account. Off: it stays on this PS5", none()));
+                    rows.push(row(Id::Share, Toggle(self.share), "Sync changes to your account", "Shows what you watch and save here in your other Nuvio apps", none()));
                     if self.share && !self.outbox.ops.is_empty() {
                         rows.push(row(Id::Info, Info, "Waiting to be sent", "Goes out by itself when Nuvio can be reached", format!("{}", self.outbox.ops.len())));
                     }
@@ -3007,6 +3108,8 @@ impl AppState {
                 row(Id::HdrOnly, Toggle(self.settings_hdr_only), "HDR only filter", "Hide SDR sources when HDR ones exist", none()),
                 row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
+                row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to two more when a source does not start", none()),
+                row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Any button stops it", none()),
                 row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
                 row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
                 row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
@@ -3135,6 +3238,8 @@ impl AppState {
             SettingId::Sort => self.toggle_sort(),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
+            SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
+            SettingId::StartLast => self.settings_start_last = !self.settings_start_last,
             SettingId::Share => self.set_share(!self.share),
             SettingId::PreferDv => self.settings_prefer_dv = !self.settings_prefer_dv,
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
@@ -3204,7 +3309,9 @@ impl AppState {
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
             ("skip_intro", json::boolean(self.settings_skip)),
-            ("share", json::boolean(self.share)),
+            ("next_source", json::boolean(self.settings_next_source)),
+            ("start_last", json::boolean(self.settings_start_last)),
+            ("sync_changes", json::boolean(self.share)),
             ("prefer_dv", json::boolean(self.settings_prefer_dv)),
             ("hdr", json::boolean(self.settings_hdr)),
             ("hdr_nits", n(HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()])),
@@ -3279,7 +3386,11 @@ impl AppState {
         self.sub_style.shadow_offset_px = if flag("sub_shadow", true) { 2 } else { 0 };
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
-        self.share = flag("share", false);
+        self.settings_next_source = flag("next_source", true);
+        self.settings_start_last = flag("start_last", false);
+        // Up to 0.14.6 this was "share" and off unless turned on. Who had it off is told once.
+        self.share = flag("sync_changes", true);
+        self.share_notice = v.get("sync_changes").is_none() && v.get("share").and_then(Value::as_bool) == Some(false);
         self.settings_prefer_dv = flag("prefer_dv", self.settings_prefer_dv);
         self.settings_hdr = flag("hdr", self.settings_hdr);
         self.hdr_peak = num("hdr_nits").and_then(|n| HDR_PEAKS.iter().position(|&p| p == n)).unwrap_or(0);
