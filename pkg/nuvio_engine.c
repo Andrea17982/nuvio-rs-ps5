@@ -960,11 +960,6 @@ static int picture_trc(const pp_frame *f) {
     return f->color_trc > 0 ? f->color_trc : g_stream_color_trc;
 }
 
-/* The picture's own label first, then what the file says. */
-static int picture_space(const pp_frame *f) {
-    return f->color_space != AVCOL_SPC_UNSPECIFIED ? f->color_space : g_stream_color_space;
-}
-
 static void set_err(const char *msg, int rc) {
     if (rc < 0) {
         char avbuf[128] = {0};
@@ -1994,10 +1989,10 @@ int nuvio_player_open(const char *url, int user_id) {
     colour_from_headers(vpar);
     colour_from_dovi(vpar);
     g_stream_color_trc = (int)vpar->color_trc;
-    g_stream_color_space = (int)vpar->color_space;
     evo_agc_runtime_set_hdr_static_peak(colour_peak(vpar));
     g_dv_profile = evo_dovi_stream_profile(vpar);
     g_dv_has_rpu = evo_dovi_stream_has_rpu(vpar);
+    g_stream_color_space = (int)vpar->color_space;
     /* Since avformat_find_stream_info() is skipped, populate HEVC profile & bit depth from hvcC. */
     if (vpar->codec_id == AV_CODEC_ID_HEVC && vpar->extradata &&
         vpar->extradata_size >= 23 && vpar->extradata[0] == 1) {
@@ -2569,6 +2564,11 @@ void nuvio_player_get_hud(char *buf, int cap) {
              (long long)(cur_s / 60), (long long)(cur_s % 60),
              (long long)(dur_s / 60), (long long)(dur_s % 60),
              vq_n, aq_n);
+}
+
+/* The picture's own label first, then what the file says. */
+static int picture_space(const pp_frame *f) {
+    return f->color_space != AVCOL_SPC_UNSPECIFIED ? f->color_space : g_stream_color_space;
 }
 
 /* Draws one picture with the OSD on top. */
