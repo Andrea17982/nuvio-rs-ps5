@@ -1444,27 +1444,42 @@ static void *demux_thread_fn(void *arg) {
 #include "nuvio_bitstream.inc"
 
 /* 5.1 and 7.1 in stereo. swresample makes room for the case that every speaker is
- * at full volume at once, and that costs all films 8 to 10 dB. Here the sound keeps
+ * at full volume at once, and that costs a 5.1 film 7.7 dB, all the time. Here the sound keeps
  * its level, and only the moments that really are too loud are turned down. */
 #define MIX_FRAMES 8192
+#define MIX_AHEAD  96                  /* 2 ms: known before it is played */
 #define MIX_TOP    0.98f
-#define MIX_FALL   (1.0f / 96.0f)      /* 2 ms to turn down */
+#define MIX_FALL   (1.0f / MIX_AHEAD)  /* so it is turned down in time */
 #define MIX_RISE   (1.0f / 14400.0f)   /* 0.3 s to come back */
 
-static void mix_limit(const float *in, int n, float *gain, float *g, int16_t *out) {
-    float now = *gain;
-    for (int i = 0; i < n; i++) {
+typedef struct {
+    float now;
+    float sound[(MIX_AHEAD + MIX_FRAMES) * 2]; /* the first MIX_AHEAD are from the time before */
+    float gain[MIX_AHEAD + MIX_FRAMES];
+} MixLimit;
+
+static void mix_reset(MixLimit *m) {
+    m->now = 1.0f;
+    for (int i = 0; i < MIX_AHEAD; i++) m->sound[2 * i] = m->sound[2 * i + 1] = 0.0f, m->gain[i] = 1.0f;
+}
+
+/* n new frames are in m->sound + 2 * MIX_AHEAD; gives as many, 2 ms later. */
+static void mix_limit(MixLimit *m, int n, int16_t *out) {
+    const float *in = m->sound;
+    float *g = m->gain;
+    for (int i = MIX_AHEAD; i < MIX_AHEAD + n; i++) {
         float l = in[2 * i] < 0 ? -in[2 * i] : in[2 * i], r = in[2 * i + 1] < 0 ? -in[2 * i + 1] : in[2 * i + 1];
         float top = l > r ? l : r;
-        now += MIX_RISE;
-        if (now > 1.0f) now = 1.0f;
-        if (top * now > MIX_TOP) now = MIX_TOP / top;
-        g[i] = now;
+        m->now += MIX_RISE;
+        if (m->now > 1.0f) m->now = 1.0f;
+        if (top * m->now > MIX_TOP) m->now = MIX_TOP / top;
+        g[i] = m->now;
     }
-    *gain = now;
-    for (int i = n - 2; i >= 0; i--)
+    for (int i = MIX_AHEAD + n - 2; i >= 0; i--)
         if (g[i] > g[i + 1] + MIX_FALL) g[i] = g[i + 1] + MIX_FALL;
     for (int i = 0; i < 2 * n; i++) out[i] = (int16_t)(in[i] * g[i / 2] * 32767.0f);
+    memmove(m->sound, m->sound + 2 * n, MIX_AHEAD * 2 * sizeof(float));
+    memmove(m->gain, m->gain + n, MIX_AHEAD * sizeof(float));
 }
 
 /* ---- Thread 2: Audio Decode + libSceAudioOut (Master Clock) ---- */
@@ -1476,8 +1491,7 @@ static void *audio_thread_fn(void *arg) {
     int swr_sr = 0, swr_fmt = -1, swr_ch = 0;
     int16_t *pcm_ring = (int16_t *)calloc(8192 * 2, sizeof(int16_t));
     int16_t *silence  = (int16_t *)calloc(AUDIO_BLK_SAMPLES * 2, sizeof(int16_t));
-    float   *mix      = (float *)malloc(MIX_FRAMES * 3 * sizeof(float)); /* sound, then its gain */
-    float    mix_gain = 1.0f;
+    MixLimit *mix     = (MixLimit *)malloc(sizeof(MixLimit));
     if (!pcm_ring || !silence || !mix) {
         free(mix);
         free(pcm_ring);
@@ -1623,7 +1637,7 @@ static void *audio_thread_fn(void *arg) {
                                             frm->sample_rate, 0, NULL) >= 0 &&
                         (in_ch <= 2 || av_opt_set_double(swr, "rematrix_maxval", 1000.0, 0) >= 0) &&
                         swr_init(swr) >= 0) {
-                        mix_gain = 1.0f;
+                        mix_reset(mix);
                         swr_sr = frm->sample_rate;
                         swr_fmt = frm->format;
                         swr_ch = in_ch;
@@ -1638,10 +1652,10 @@ static void *audio_thread_fn(void *arg) {
                 }
                 int space = 8192 - pcm_frames;
                 if (space > 0) {
-                    uint8_t *dst_ptr = in_ch > 2 ? (uint8_t *)mix : (uint8_t *)(pcm_ring + pcm_frames * 2);
+                    uint8_t *dst_ptr = in_ch > 2 ? (uint8_t *)(mix->sound + 2 * MIX_AHEAD) : (uint8_t *)(pcm_ring + pcm_frames * 2);
                     const uint8_t **src = (const uint8_t **)frm->extended_data;
                     int out_n = swr_convert(swr, &dst_ptr, space, src, frm->nb_samples);
-                    if (out_n > 0 && in_ch > 2) mix_limit(mix, out_n, &mix_gain, mix + MIX_FRAMES * 2, pcm_ring + pcm_frames * 2);
+                    if (out_n > 0 && in_ch > 2) mix_limit(mix, out_n, pcm_ring + pcm_frames * 2);
                     if (out_n > 0) pcm_frames += out_n;
                 }
                 av_frame_unref(frm);
