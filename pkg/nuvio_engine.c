@@ -36,6 +36,7 @@
 #include <libavutil/dovi_meta.h>
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
+#include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
@@ -1442,6 +1443,30 @@ static void *demux_thread_fn(void *arg) {
 #include "bs_packer.h"
 #include "nuvio_bitstream.inc"
 
+/* 5.1 and 7.1 in stereo. swresample makes room for the case that every speaker is
+ * at full volume at once, and that costs all films 8 to 10 dB. Here the sound keeps
+ * its level, and only the moments that really are too loud are turned down. */
+#define MIX_FRAMES 8192
+#define MIX_TOP    0.98f
+#define MIX_FALL   (1.0f / 96.0f)      /* 2 ms to turn down */
+#define MIX_RISE   (1.0f / 14400.0f)   /* 0.3 s to come back */
+
+static void mix_limit(const float *in, int n, float *gain, float *g, int16_t *out) {
+    float now = *gain;
+    for (int i = 0; i < n; i++) {
+        float l = in[2 * i] < 0 ? -in[2 * i] : in[2 * i], r = in[2 * i + 1] < 0 ? -in[2 * i + 1] : in[2 * i + 1];
+        float top = l > r ? l : r;
+        now += MIX_RISE;
+        if (now > 1.0f) now = 1.0f;
+        if (top * now > MIX_TOP) now = MIX_TOP / top;
+        g[i] = now;
+    }
+    *gain = now;
+    for (int i = n - 2; i >= 0; i--)
+        if (g[i] > g[i + 1] + MIX_FALL) g[i] = g[i + 1] + MIX_FALL;
+    for (int i = 0; i < 2 * n; i++) out[i] = (int16_t)(in[i] * g[i / 2] * 32767.0f);
+}
+
 /* ---- Thread 2: Audio Decode + libSceAudioOut (Master Clock) ---- */
 static void *audio_thread_fn(void *arg) {
     (void)arg;
@@ -1451,7 +1476,10 @@ static void *audio_thread_fn(void *arg) {
     int swr_sr = 0, swr_fmt = -1, swr_ch = 0;
     int16_t *pcm_ring = (int16_t *)calloc(8192 * 2, sizeof(int16_t));
     int16_t *silence  = (int16_t *)calloc(AUDIO_BLK_SAMPLES * 2, sizeof(int16_t));
-    if (!pcm_ring || !silence) {
+    float   *mix      = (float *)malloc(MIX_FRAMES * 3 * sizeof(float)); /* sound, then its gain */
+    float    mix_gain = 1.0f;
+    if (!pcm_ring || !silence || !mix) {
+        free(mix);
         free(pcm_ring);
         free(silence);
         av_frame_free(&frm);
@@ -1590,9 +1618,12 @@ static void *audio_thread_fn(void *arg) {
                 if (!swr || swr_sr != frm->sample_rate || swr_fmt != frm->format || swr_ch != in_ch) {
                     if (swr) swr_free(&swr);
                     AVChannelLayout out_ch = AV_CHANNEL_LAYOUT_STEREO;
-                    if (swr_alloc_set_opts2(&swr, &out_ch, AV_SAMPLE_FMT_S16, 48000,
+                    if (swr_alloc_set_opts2(&swr, &out_ch, in_ch > 2 ? AV_SAMPLE_FMT_FLT : AV_SAMPLE_FMT_S16, 48000,
                                             &frm->ch_layout, (enum AVSampleFormat)frm->format,
-                                            frm->sample_rate, 0, NULL) >= 0 && swr_init(swr) >= 0) {
+                                            frm->sample_rate, 0, NULL) >= 0 &&
+                        (in_ch <= 2 || av_opt_set_double(swr, "rematrix_maxval", 1000.0, 0) >= 0) &&
+                        swr_init(swr) >= 0) {
+                        mix_gain = 1.0f;
                         swr_sr = frm->sample_rate;
                         swr_fmt = frm->format;
                         swr_ch = in_ch;
@@ -1607,9 +1638,10 @@ static void *audio_thread_fn(void *arg) {
                 }
                 int space = 8192 - pcm_frames;
                 if (space > 0) {
-                    uint8_t *dst_ptr = (uint8_t *)(pcm_ring + pcm_frames * 2);
+                    uint8_t *dst_ptr = in_ch > 2 ? (uint8_t *)mix : (uint8_t *)(pcm_ring + pcm_frames * 2);
                     const uint8_t **src = (const uint8_t **)frm->extended_data;
                     int out_n = swr_convert(swr, &dst_ptr, space, src, frm->nb_samples);
+                    if (out_n > 0 && in_ch > 2) mix_limit(mix, out_n, &mix_gain, mix + MIX_FRAMES * 2, pcm_ring + pcm_frames * 2);
                     if (out_n > 0) pcm_frames += out_n;
                 }
                 av_frame_unref(frm);
@@ -1619,6 +1651,7 @@ static void *audio_thread_fn(void *arg) {
     }
 
     if (swr) swr_free(&swr);
+    free(mix);
     free(pcm_ring);
     free(silence);
     av_frame_free(&frm);
