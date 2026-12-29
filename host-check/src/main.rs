@@ -587,6 +587,52 @@ fn test_first_launch_and_progress() {
     st.select_detail(movie);
     st.record_progress(5_900_000, 6_000_000, false); // the credits count as finished
     assert_eq!(st.home_rows[0].indices.len(), 1);
+    // The next episode is not out yet: the card says when, and nothing plays by itself.
+    {
+        let mut st = AppState::new();
+        st.now = 1_798_000_000; // 2026-12-23
+        let show = st.metas.iter().position(|m| m.media_type == models::MediaType::Series && m.episodes.len() > 2).unwrap();
+        for (i, e) in st.metas[show].episodes.iter_mut().enumerate() {
+            e.released = if i == 0 { "2026-12-20T00:00:00Z".into() } else { "2026-12-27T00:00:00Z".into() };
+        }
+        st.select_detail(show);
+        assert!(!st.advance_episode() && st.current_episode().unwrap().episode == 1);
+        st.record_progress(3_000_000, 3_000_000, true);
+        let e = st.progress.entries[0].clone();
+        assert_eq!((e.episode, e.badge(st.now * 1000).as_str(), e.can_mark(st.now * 1000)), (2, "Airs in 4 Days", false));
+        assert_eq!(e.badge(1_798_400_000_000), "New Episode");
+        st.now = 1_798_400_000; // 2026-12-27
+        st.select_detail(show);
+        (st.detail_season, st.detail_episode_idx) = (st.metas[show].seasons()[0], 0);
+        assert!(st.advance_episode());
+        // A new season far away: the show is watched for now.
+        let first = st.metas[show].episodes[0].clone();
+        let far = models::Episode { season: first.season + 1, released: "2027-06-01".into(), ..first.clone() };
+        st.metas[show].episodes = vec![first, far];
+        (st.detail_season, st.detail_episode_idx) = (st.metas[show].seasons()[0], 0);
+        assert!(!st.advance_episode());
+        st.record_progress(3_000_000, 3_000_000, true);
+        assert!(st.progress.entries.is_empty());
+    }
+    // An add-on with its own IDs that also names IMDb's.
+    {
+        let mut st = AppState::new();
+        st.now = 1_798_000_000;
+        let movie = st.metas.iter().position(|m| m.media_type == models::MediaType::Movie).unwrap();
+        (st.metas[movie].id, st.metas[movie].imdb) = ("kitsu:12".into(), "tt0000012".into());
+        st.select_detail(movie);
+        assert_eq!((st.title_ref().imdb(), st.title_ref().video.as_str()), (Some("tt0000012"), "tt0000012"));
+        assert!(!st.in_library() && st.resume_ms() == 0);
+        assert!(st.record_progress(600_000, 6_000_000, false));
+        assert_eq!((st.progress.entries[0].id.as_str(), st.resume_ms()), ("kitsu:12", 600_000));
+        // Stored by an older version: found, carried on, not doubled.
+        st.progress.entries[0].id = "tt0000012".into();
+        assert_eq!(st.resume_ms(), 600_000);
+        assert!(st.record_progress(900_000, 6_000_000, false));
+        assert_eq!((st.progress.entries.len(), st.progress.entries[0].id.as_str(), st.resume_ms()), (1, "tt0000012", 900_000));
+        st.library.add(share::SavedItem { id: "tt0000012".into(), kind: "movie".into(), ..Default::default() });
+        assert!(st.in_library());
+    }
     // Options on a Continue Watching card.
     use app::CwOption::*;
     st.now = 1_800_000_000;
@@ -595,12 +641,51 @@ fn test_first_launch_and_progress() {
     st.go_home();
     (st.home_row, st.home_col) = (0, 0);
     let id = st.focused_watching().unwrap().id.clone();
+    // Pressing the card goes on with the source used last, or shows the list.
+    {
+        let mut c = AppState::new();
+        c.now = st.now;
+        c.select_detail(movie);
+        c.record_progress(600_000, 6_000_000, false);
+        for known in [false, true] {
+            if known {
+                c.choices.set(choices::Choice { id: id.clone(), ..Default::default() });
+            }
+            c.go_home();
+            (c.home_row, c.home_col) = (0, 0);
+            assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+            assert!(c.from_card && c.resume_ms() == 600_000 && c.screen == app::Screen::Streams);
+            assert_eq!(c.auto_source, known);
+            assert_eq!(c.handle_key(NavKey::Back), AppAction::None);
+            assert!(c.screen == app::Screen::Home && !c.from_card && !c.auto_source);
+            assert!(c.focused_watching().is_some());
+        }
+        // A show goes back to its page.
+        let show = c.metas.iter().position(|m| m.media_type == models::MediaType::Series).unwrap();
+        c.select_detail(show);
+        c.record_progress(600_000, 6_000_000, false);
+        c.go_home();
+        (c.home_row, c.home_col) = (0, 0);
+        assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
+        assert_eq!(c.handle_key(NavKey::Back), AppAction::LoadDetailMeta);
+        assert!(c.screen == app::Screen::Detail);
+        c.select_detail(movie);
+        assert!(!c.from_card);
+        // Not out yet: only the page.
+        c.progress.entries.clear();
+        c.progress.entries.push(progress::Entry { id: id.clone(), name: "x".into(), series: true, season: 1, episode: 2, seed: (1, 1), released: "2099-01-01".into(), ..Default::default() });
+        c.rebuild_home();
+        c.go_home();
+        (c.home_row, c.home_col) = (0, 0);
+        assert!(c.focused_watching().is_some());
+        assert_eq!(c.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
+        assert!(!c.from_card);
+    }
     st.toggle_cw_menu();
     assert_eq!(st.cw_options(), vec![Details, StartOver, MarkWatched, Remove]);
     st.handle_key(NavKey::Down);
-    assert_eq!(st.handle_key(NavKey::Select), AppAction::LoadDetailMeta);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::LoadStreamsForDetail);
     assert!(st.start_over && st.resume_ms() == 0 && st.cw_menu.is_none());
-    st.start_streams();
     st.handle_key(NavKey::Back);
     assert_eq!(st.resume_ms(), 600_000);
     st.go_home();
@@ -646,6 +731,66 @@ fn test_images() {
     let t = st.get("webp").unwrap();
     assert!(t.w > 8 && t.pixels.iter().any(|p| p >> 24 == 255));
     println!("PASS images (LRU, WebP {}x{})", t.w, t.h);
+    test_image_retry(webp);
+}
+
+/// A download that failed is tried again later, a file that cannot be read is not.
+fn test_image_retry(webp: &'static [u8]) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:8787").unwrap();
+    let (tx, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut n = 0;
+        // Exactly what is asked for below, then the port is free again.
+        for c in l.incoming().take(4) {
+            let mut c = c.unwrap();
+            let mut b = [0u8; 4096];
+            let got = c.read(&mut b).unwrap();
+            let bad = String::from_utf8_lossy(&b[..got]).contains("bad");
+            n += !bad as u32;
+            let (code, body): (u32, &[u8]) = if bad { (200, b"not a picture at all") } else if n < 3 { (502, b"{}") } else { (200, webp) };
+            let _ = c.write_all(format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\n\r\n", code, body.len()).as_bytes());
+            let _ = c.write_all(body);
+            drop(c);
+            tx.send(bad).unwrap();
+        }
+    });
+    let (good, bad) = ("https://x.test/good.webp", "https://x.test/bad.webp");
+    let mut st = image::ImageStore::new();
+    let settle = |st: &mut image::ImageStore| {
+        for _ in 0..500 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            st.pump();
+            if st.pending_len() == 0 {
+                return;
+            }
+        }
+        panic!("no answer");
+    };
+    st.ensure(good);
+    st.ensure(bad);
+    settle(&mut st);
+    assert!(st.has_failed(good) && st.has_failed(bad));
+    assert_eq!(asked.try_iter().count(), 2);
+    let t = image::ImageStore::now_ms();
+    st.retry_failed(t + 20_000);
+    assert_eq!(st.pending_len(), 0); // too early
+    st.retry_failed(t + 31_000);
+    assert!(st.has_failed(good)); // the backup picture stays while it tries
+    settle(&mut st);
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [false]);
+    st.retry_failed(t + 31_000 + 600_000);
+    assert_eq!(st.pending_len(), 0); // not drawn any more: left alone
+    st.ensure(good);
+    st.retry_failed(t + 45_000);
+    assert_eq!(st.pending_len(), 0); // waits longer the second time
+    st.retry_failed(t + 70_000);
+    settle(&mut st);
+    assert!(st.is_cached(good) && !st.has_failed(good));
+    st.ensure(bad);
+    st.retry_failed(i64::MAX);
+    assert_eq!(st.pending_len(), 0); // cannot be read: never again
+    println!("PASS images (retry after a failed download)");
 }
 
 /// Random buttons on every kind of start state must never crash the app.
@@ -851,7 +996,89 @@ fn test_live_sources() {
     let sizes: Vec<u64> = st.filtered_stream_indices().iter().map(|&i| st.streams[i].size_mb).collect();
     assert_eq!(sizes, [3520, 9510, 3880, 3140, 900]);
     assert_eq!(st.stream_pinned, "http://t/2");
+    // "Start the last source": plays it once, and any button on the list stops that.
+    assert!(!st.auto_source_ready());
+    st.auto_source = true;
+    st.stream_idx = 3;
+    assert!(st.auto_source_ready() && st.stream_idx == 0 && !st.auto_source);
+    assert!(matches!(st.handle_key(NavKey::Select), app::AppAction::PlayStream(i) if st.streams[i].url == "http://t/2"));
+    st.auto_source = true;
+    st.handle_key(NavKey::Down);
+    assert!(!st.auto_source_ready());
+    st.stream_idx = 0;
+    {
+        let mut s2 = AppState::new();
+        s2.select_detail(0);
+        let id = s2.metas[0].id.clone();
+        s2.detail_action_idx = 0;
+        s2.settings_start_last = true;
+        assert!(s2.handle_key(NavKey::Select) == app::AppAction::LoadStreamsForDetail && !s2.auto_source);
+        s2.handle_key(NavKey::Back);
+        s2.choices.set(Choice::new(&id, &e1));
+        assert!(s2.handle_key(NavKey::Select) == app::AppAction::LoadStreamsForDetail && s2.auto_source);
+        // Still looking, then everything answered without it.
+        assert!(!s2.auto_source_ready() && s2.auto_source);
+        s2.begin_sources(vec!["U".to_string()]);
+        s2.source_result(0, Some(vec![mk("http://u/9", "Other.2160p", 9000)]));
+        s2.loading = false;
+        assert!(!s2.auto_source_ready() && !s2.auto_source);
+    }
+    let noon = 1_800_014_400 / 86_400 * 86_400 + 12 * 3600;
+    assert_eq!([app::clock(noon, 0, true), app::clock(noon, 0, false), app::clock(noon, -725, false), app::clock(noon, 720, false), app::clock(noon, 330, true)], ["12:00", "12:00 PM", "11:55 PM", "12:00 AM", "17:30"]);
     println!("PASS one source like last time, the rest by size");
+
+    // Square deletes on every keyboard.
+    {
+        let mut k = AppState::new();
+        k.focus_screen(app::Screen::Search);
+        k.search_query = "abc".into();
+        k.handle_key(NavKey::TracksShortcut);
+        assert_eq!(k.search_query, "ab");
+        k.focus_screen(app::Screen::Addons);
+        k.addon_input_mode = true;
+        k.addon_url_input = "x.y".into();
+        k.handle_key(NavKey::TracksShortcut);
+        assert_eq!(k.addon_url_input, "x.");
+        k.handle_key(NavKey::SearchShortcut); // does not leave for Search
+        assert!(k.addon_input_mode && k.screen == app::Screen::Addons);
+        k.handle_key(NavKey::Shift);
+        assert!(k.addon_shift == app::ShiftState::Once);
+        assert_eq!(k.handle_key(NavKey::Submit), AppAction::AddAddonSubmit("x.".into()));
+        // Triangle is a space, R2 searches from any key, wide keys are one step.
+        let mut k = AppState::new();
+        k.focus_screen(app::Screen::Search);
+        k.search_query = "du".into();
+        k.handle_key(NavKey::SearchShortcut);
+        assert_eq!(k.search_query, "du ");
+        k.search_kb_idx = 50;
+        for want in ["SPC", "DEL", "GO", "GO"] {
+            k.handle_key(NavKey::Right);
+            assert_eq!(app::SEARCH_KB[k.search_kb_idx], want);
+        }
+        for want in ["DEL", "SPC", "CLR"] {
+            k.handle_key(NavKey::Left);
+            assert_eq!(app::SEARCH_KB[k.search_kb_idx], want);
+        }
+        assert_eq!(k.handle_key(NavKey::Submit), AppAction::SearchAddons("du".into()));
+        k.focus_screen(app::Screen::Home);
+        assert_eq!(k.handle_key(NavKey::Submit), AppAction::None);
+        assert!(app::SEARCH_KB.len() == 60 && app::URL_KB.len() == 60);
+    }
+    // An address with a letter of two bytes 14 bytes before the end.
+    for pad in 10..16 {
+        let _ = addons::canonicalize_addon_url(&format!("https://x.org/\u{e9}{}", "a".repeat(pad)));
+    }
+    assert_eq!(addons::canonicalize_addon_url("https://x.org/\u{e9}/manifest.json").as_deref(), addons::canonicalize_addon_url("https://x.org/\u{e9}").as_deref());
+    // Arabic: joined letters are narrower than single ones, and vowel signs take no room.
+    {
+        let w = |t: &str| gfx::text_px(t, 48.0);
+        assert!(w("\u{0633}\u{0644}\u{0627}\u{0645}") < w("\u{0633} \u{0644} \u{0627} \u{0645}") - 3 * w(" "));
+        assert_eq!(w("\u{0645}\u{064F}\u{062D}\u{0645}\u{0651}\u{062F}"), w("\u{0645}\u{062D}\u{0645}\u{062F}"));
+        for t in ["\u{0627}", "\u{0644}\u{0627}", ")\u{0627}(", "\u{200F}\u{0627}", "\u{0644}", "1\u{0627}2", "\u{064B}", "\u{0640}"] {
+            let _ = w(t);
+        }
+    }
+    println!("PASS keyboard, addresses and Arabic");
 
     // The update notice.
     assert!(include_str!("../../src/main.rs").contains(&format!("v{} booted", app::VERSION)));
@@ -886,8 +1113,19 @@ fn test_live_sources() {
     st.handle_key(NavKey::Up);
     assert_eq!(st.update_focus, 2);
     st.handle_key(NavKey::Left);
-    st.handle_key(NavKey::Select);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::UpdateStart);
     assert!(st.update_info && st.update_focus == 1);
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::None); // not twice
+    st.update_progress(Some(b"{\"state\":\"download\",\"percent\":40}"));
+    assert_eq!(st.update_stage, app::UpdateStage::Working(40));
+    st.update_progress(Some(b"{\"state\":\"failed\",\"error\":\"signature\"}"));
+    assert!(matches!(st.update_stage, app::UpdateStage::Failed(_)));
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::UpdateStart);
+    st.update_progress(None);
+    assert!(matches!(st.update_stage, app::UpdateStage::Failed(_)));
+    st.update_progress(Some(b"{\"state\":\"ready\"}"));
+    assert_eq!(st.handle_key(NavKey::Select), AppAction::ExitApp);
+    st.update_stage = app::UpdateStage::Idle;
     st.handle_key(NavKey::Back);
     st.handle_key(NavKey::Down);
     assert!(!st.update_info && st.update_focus == 0 && st.home_row == 0 && st.home_col == col && st.update_bar().is_some());
@@ -917,6 +1155,8 @@ fn run_tests() {
     // 1. Stream parser + sort orders.
     let mut list = sample_streams();
     assert_eq!(list.len(), 5);
+    // A title cut inside an emoji must not cost the whole answer.
+    assert_eq!(addons::parse_stream_response(br#"{"streams":[{"title":"one \ud83c"},{"title":"two"}]}"#).len(), 2);
     assert_eq!(list[0].size_label, "18.42 GB");
     streams::sort_streams(&mut list, SortOrder::QualityHdr);
     assert!(list[0].badge.contains("4K"));
@@ -1186,16 +1426,16 @@ fn run_tests() {
     st.screen = Screen::Addons;
     st.addon_input_mode = true;
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::TracksShortcut);
+    st.handle_key(NavKey::Shift);
     st.handle_key(NavKey::Select);
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::TracksShortcut);
+    st.handle_key(NavKey::Shift);
     st.addon_kb_idx = app::URL_KB.iter().position(|k| *k == "SHIFT").unwrap();
     st.handle_key(NavKey::Select);
     st.addon_kb_idx = app::KB_START;
     st.handle_key(NavKey::Select);
     st.handle_key(NavKey::Select);
-    st.handle_key(NavKey::TracksShortcut);
+    st.handle_key(NavKey::Shift);
     st.handle_key(NavKey::Select);
     assert_eq!(st.addon_url_input, "qQqQQq");
 
@@ -1660,6 +1900,12 @@ fn render_previews() {
         gfx::render_app(&mut fb, &state, &mut images);
         save_png(&format!("/work/previews/{}.png", name), &fb);
     }
+    for (stage, name) in [(app::UpdateStage::Working(42), "home_update_load"), (app::UpdateStage::Ready, "home_update_ready"), (app::UpdateStage::Failed("The download is damaged or not genuine. Nothing was changed."), "home_update_failed")] {
+        (state.update_open, state.update_focus, state.update_info, state.update_stage) = (1000, 1, true, stage);
+        gfx::render_app(&mut fb, &state, &mut images);
+        save_png(&format!("/work/previews/{}.png", name), &fb);
+    }
+    state.update_stage = app::UpdateStage::Idle;
     (state.update_open, state.update_focus, state.update_info) = (0, 0, false);
     state.update_latest.clear();
 
@@ -1723,17 +1969,23 @@ fn render_previews() {
         paused: false,
         progress: 0.42,
         position_text: "00:42:16",
-        duration_text: "02:49:00",
+        duration_text: "02:49:00   ·   Ends at 23:40",
         osd_visible: true,
         subtitle_text: "Do not go gentle\ninto that good night.",
         sub_style: &style,
         audio_label: "TrueHD 7.1",
         sub_label: "English (ASS)",
         spinner: None,
+        stuck: false,
         scrubbing: false,
     };
     gfx::render_player_overlay(&mut fb, &osd);
     save_png("/work/previews/player_osd.png", &fb);
+    gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
+    let lines = ["\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}\u{060C} \u{0643}\u{064A}\u{0641} \u{062D}\u{0627}\u{0644}\u{0643}\u{061F}", "\u{0648}\u{0635}\u{0644}\u{062A} \u{0627}\u{0644}\u{0633}\u{0627}\u{0639}\u{0629} 10:30 \u{0625}\u{0644}\u{0649} New York (\u{0623}\u{0645}\u{0633}).", "\u{0644}\u{0627} \u{0623}\u{0639}\u{0631}\u{0641}!", "\u{06CC}\u{06C1} \u{0627}\u{0631}\u{062F}\u{0648} \u{06C1}\u{06D2}", "He said \u{0634}\u{0643}\u{0631}\u{0627} to me \u{266A} Singing \u{266B} \u{266C} \u{2669} \u{266D} \u{266F}"];
+    gfx::render_subtitle(&mut fb, &lines.join("\n"), &style, 200);
+    save_png("/work/previews/arabic.png", &fb);
+    gfx::render_still_bg(&mut fb, &mut images, &hero.background, &hero.id);
     {
         let p = theme::Palette::for_theme(state.theme, state.oled_true_black);
         gfx::render_skip_button(&mut fb, "Skip Intro", None, false, &p);

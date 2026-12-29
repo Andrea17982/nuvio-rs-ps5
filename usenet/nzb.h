@@ -15,6 +15,7 @@ typedef struct {
     NzbSegment *segments;
     size_t segment_count;
     uint64_t approx_total_bytes;
+    int gap;               /* the list does not name every segment from 1 on */
 } NzbFile;
 
 typedef struct {
@@ -34,5 +35,6 @@ int nzb_is_extra_name(const char *name);
 
 /* The largest multi-part set (.partNN.rar, .rar/.r00/.r01, .001/.002), in order.
  * Returns the number of parts written to out, 0 when there is none that is
- * larger than the best plain video file. */
-size_t nzb_split_set(const NzbDoc *doc, const NzbFile **out, size_t cap);
+ * larger than the best plain video file. `gap` is set when a .001 part is not
+ * there; the sizes in the headers of a RAR set tell the same later. */
+size_t nzb_split_set(const NzbDoc *doc, const NzbFile **out, size_t cap, int *gap);

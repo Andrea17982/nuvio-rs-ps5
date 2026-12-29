@@ -32,7 +32,7 @@ have a look before you trust it.
 - **Looks and works like Nuvio on a TV**: Home, Discover, Search, Library, title pages, cast,
   episodes, profiles with PIN.
 - **Your Nuvio account**: sign in with a QR code. Add-ons, library and Continue Watching come along.
-  Sending changes back to your account is off until you turn it on.
+  What you watch and save on the PS5 goes back to your account. Settings, Account turns that off.
 - **Stremio add-ons**, **TorBox**, and **Usenet** with your own provider.
 - **Films from a USB drive** (exFAT or FAT32), including subtitle files next to the film.
 - **Video**: H.264, HEVC and VP9 up to 4K, AV1 in software, HDR10. Dolby Vision files play as HDR10
@@ -40,6 +40,7 @@ have a look before you trust it.
 - **Sound**: stereo, Dolby Digital 5.1, 7.1 PCM, or untouched Dolby Digital, Dolby Digital Plus and TrueHD
   (with Atmos) for a receiver.
 - **Subtitles**: text, Blu-ray and DVD pictures, and add-ons, with your own size, colour and position.
+- **Updates itself**: a banner tells you when a new version is out, and one button installs it.
 - **Extras**: trailers inside the app, skip intro, next episode, and the source and tracks you picked last time.
 
 ## What you need
@@ -51,8 +52,8 @@ have a look before you trust it.
 | Payloads | An **ELF loader** on port 9021 |
 | Copying files | An **FTP server** on the PS5 |
 
-**Firmware:** only tested on **14.23**. Other firmware may work if the tools above do, but nobody has
-confirmed it yet. Please report how it goes. Don't update your PS5 for this app.
+**Firmware:** tested on **14.23**, and two people reported that it works on 14.42. Other firmware may work if the tools
+above do. Please report how it goes. Don't update your PS5 for this app.
 
 ## Install
 
@@ -61,6 +62,9 @@ confirmed it yet. Please report how it goes. Don't update your PS5 for this app.
    You should end up with `/data/homebrew/PPSA98787/eboot.bin`.
 3. Let ShadowMountPlus scan. **Nuvio RS** appears on the home screen.
 4. After every PS5 restart, run your jailbreak, kstuff and ELF loader before opening it.
+
+**Updating:** from 0.14.8 on, press "Update now" in the banner on Home, then close the app and wait 5 seconds. From an
+older version, close Nuvio and copy the new `PPSA98787` folder over the old one. Login and settings stay.
 
 **Coming from 0.14.4?** The app now has its own ID (`PPSA98787`), so it gets a new tile. When it works, delete
 the old tile and `/data/homebrew/PPSA99997`. Your login and settings stay.
@@ -84,6 +88,8 @@ python tools/install.py 192.168.1.50 --go    # does it
 | L1 / R1 | Switch tabs |
 | Square (while playing) | Audio and subtitles |
 | Left / Right (while playing) | Jump |
+| On a keyboard | Triangle: space, Square: delete, L2: shift, R2: go |
+| Circle (while playing) | Hides the controls; again leaves the video |
 
 ## Good to know
 
@@ -94,7 +100,7 @@ python tools/install.py 192.168.1.50 --go    # does it
 - **What it contacts by itself:** Nuvio (once you sign in), Cinemeta, TVmaze (cast photos and episode lengths), your add-ons, and
   GitHub once a day for the newest version number (Settings, About turns that off).
   YouTube and Google's DNS only when you press Trailer.
-- **Known problems:** Arabic and some other scripts show as boxes in subtitles. DTS-HD MA is sent as 7.1 PCM.
+- **Known problems:** Hebrew, Chinese, Japanese, Korean and some other scripts show as boxes. DTS-HD MA is sent as 7.1 PCM.
 
 ## Build it yourself
 

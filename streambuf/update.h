@@ -1,0 +1,572 @@
+/* Updates Nuvio RS: gets the release, checks its signature, unpacks it next to
+ * the app and puts it in place once the app is closed. Part of streambuf.c.
+ *
+ *   POST /update?version=0.14.8&current=0.14.7
+ *        Starts. The app keeps this connection open: when it ends, the app is closed.
+ *   GET  /update
+ *        {"state":"download","percent":40,"version":"0.14.8","error":""}
+ *
+ * A release has two files: the zip, and <zip>.sig, which names the version, the
+ * size and the SHA-256 of the zip and is signed. Nothing is unpacked before that
+ * signature and the hash are right, and an older version is refused. */
+#include <dirent.h>
+
+#include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
+#ifndef UP_KEY_FILE
+#define UP_KEY_FILE "update_key.h"
+#endif
+#include UP_KEY_FILE
+
+#ifndef UP_BASE
+#define UP_BASE   "https://github.com/mutexfs/nuvio-rs-ps5/releases/download/"
+#endif
+#ifndef UP_DIR
+#define UP_DIR    "/data/nuvio-rs/update"
+#endif
+#ifndef UP_LINK
+#define UP_LINK   "/user/app/PPSA98787/mount.lnk"
+#endif
+#ifndef UP_ROOT
+#define UP_ROOT   "/data/"
+#endif
+#define UP_ID       "PPSA98787"
+#define UP_MAX_ZIP  (128u * 1024u * 1024u)
+#define UP_MAX_FILE (96u * 1024u * 1024u)
+#define UP_FILES    64
+#define UP_PIECE    (2 * 1024 * 1024)
+
+static pthread_mutex_t g_up_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int busy, percent, holders;
+    char state[16], version[24], error[24];
+} g_up = { .state = "idle" };
+
+static void up_set(const char *state, int percent, const char *error) {
+    pthread_mutex_lock(&g_up_mu);
+    snprintf(g_up.state, sizeof(g_up.state), "%s", state);
+    snprintf(g_up.error, sizeof(g_up.error), "%s", error);
+    g_up.percent = percent;
+    pthread_mutex_unlock(&g_up_mu);
+}
+
+static int up_app_open(void) {
+    pthread_mutex_lock(&g_up_mu);
+    int n = g_up.holders;
+    pthread_mutex_unlock(&g_up_mu);
+    return n > 0;
+}
+
+/* "1.2.3" as one number, -1 when it is anything else. */
+static long long up_version(const char *s) {
+    long long v = 0;
+    for (int part = 0; part < 3; part++) {
+        int digits = 0;
+        long n = 0;
+        while (*s >= '0' && *s <= '9' && digits < 5) { n = n * 10 + (*s++ - '0'); digits++; }
+        if (!digits || *s != (part < 2 ? '.' : '\0')) return -1;
+        s++;
+        v = v * 100000 + n;
+    }
+    return v;
+}
+
+/* ---- download ---- */
+typedef struct { Sink k; uint8_t *data; size_t len; } UpSink;
+static uint8_t *up_at(Sink *k, size_t off, size_t *room) {
+    UpSink *u = (UpSink *)k;
+    *room = off < u->len ? u->len - off : 0;
+    return u->data + off;
+}
+static void up_progress(Sink *k, size_t have) { (void)k; (void)have; }
+static int up_drop(Sink *k, size_t left) { (void)k; (void)left; return 0; }
+
+static uint8_t *up_get(const char *url, size_t max, size_t *len, int show) {
+    ParsedUrl *u = (ParsedUrl *)malloc(sizeof(*u));
+    MetaInfo *m = (MetaInfo *)malloc(sizeof(*m));
+    uint8_t *data = NULL;
+    int ok = 0;
+    if (u && m && parse_url(url, u) == 0 && probe_upstream(u, m) == 0 && m->total_size > 0 && (uint64_t)m->total_size <= max)
+        data = (uint8_t *)malloc((size_t)m->total_size + 1);
+    if (data) {
+        int64_t at = 0, total = m->total_size;
+        ok = 1;
+        while (ok && at < total) {
+            int64_t end = at + UP_PIECE - 1 < total - 1 ? at + UP_PIECE - 1 : total - 1;
+            UpSink s = { { up_at, up_progress, up_drop }, data + at, (size_t)(end - at + 1) };
+            int got = 0;
+            for (int tries = 0; tries < 6 && !got && !g_stop && (!show || up_app_open()); tries++) {
+                if (tries) { struct timespec w = { tries, 0 }; nanosleep(&w, NULL); }
+                got = fetch_range(u, at, end, &s.k) == 0;
+            }
+            ok = got;
+            at = end + 1;
+            if (ok && show) up_set("download", (int)(at * 100 / total), "");
+        }
+        data[total] = 0;
+        *len = (size_t)total;
+    }
+    free(u);
+    free(m);
+    if (!ok) { free(data); data = NULL; }
+    return data;
+}
+
+/* ---- signature ---- */
+static int up_sha_file(const char *path, unsigned char out[32]) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    static const size_t cap = 256 * 1024;
+    unsigned char *b = (unsigned char *)malloc(cap);
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    int bad = !b || mbedtls_sha256_starts(&c, 0) != 0;
+    ssize_t n = 0;
+    while (!bad && (n = read(fd, b, cap)) > 0) bad = mbedtls_sha256_update(&c, b, (size_t)n) != 0;
+    if (bad || n < 0 || mbedtls_sha256_finish(&c, out) != 0) bad = 1;
+    mbedtls_sha256_free(&c);
+    free(b);
+    close(fd);
+    return bad ? -1 : 0;
+}
+
+static size_t up_unhex(const char *s, unsigned char *out, size_t cap) {
+    size_t n = 0;
+    while (n < cap && hex_val(s[0]) >= 0 && hex_val(s[1]) >= 0) {
+        out[n++] = (unsigned char)(hex_val(s[0]) << 4 | hex_val(s[1]));
+        s += 2;
+    }
+    return *s == '\n' || *s == '\r' || *s == '\0' ? n : 0;
+}
+
+/* The text: "nuvio-rs-update 1\nversion V\nsize N\nsha256 H\n", then "sig S\n" over everything before it. */
+static int up_check_sig(const char *text, const char *version, size_t *size, unsigned char sha[32]) {
+    const char *sig = strstr(text, "\nsig ");
+    if (!sig) return -1;
+    sig++;
+    unsigned char raw[160], hash[32];
+    size_t n = up_unhex(sig + 4, raw, sizeof(raw));
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int ok = n > 0 && mbedtls_sha256((const unsigned char *)text, (size_t)(sig - text), hash, 0) == 0 &&
+             mbedtls_pk_parse_public_key(&pk, g_update_key, sizeof(g_update_key)) == 0 &&
+             mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof(hash), raw, n) == 0;
+    mbedtls_pk_free(&pk);
+    if (!ok) return -1;
+    char named[24], hex[80];
+    unsigned long long bytes = 0;
+    if (sscanf(text, "nuvio-rs-update 1\nversion %23s\nsize %llu\nsha256 %79s\n", named, &bytes, hex) != 3) return -1;
+    if (strcmp(named, version) != 0 || bytes == 0 || bytes > UP_MAX_ZIP || up_unhex(hex, sha, 32) != 32) return -1;
+    *size = (size_t)bytes;
+    return 0;
+}
+
+/* ---- unpacking: only what a normal zip needs (stored and deflate) ---- */
+typedef struct { const uint8_t *in, *end; uint32_t bits; int have, bad; uint8_t *out; size_t len, cap; } Inf;
+typedef struct { uint16_t count[16], sym[288]; } Huff;
+
+static uint32_t inf_bits(Inf *s, int n) {
+    while (s->have < n) {
+        if (s->in >= s->end) { s->bad = 1; return 0; }
+        s->bits |= (uint32_t)*s->in++ << s->have;
+        s->have += 8;
+    }
+    uint32_t v = s->bits & ((1u << n) - 1u);
+    s->bits >>= n;
+    s->have -= n;
+    return v;
+}
+
+static int inf_make(Huff *h, const uint8_t *len, int n) {
+    uint16_t at[16];
+    int left = 1;
+    memset(h->count, 0, sizeof(h->count));
+    for (int i = 0; i < n; i++) h->count[len[i]]++;
+    h->count[0] = 0;
+    for (int i = 1; i < 16; i++) { left = left * 2 - h->count[i]; if (left < 0) return -1; }
+    at[1] = 0;
+    for (int i = 1; i < 15; i++) at[i + 1] = (uint16_t)(at[i] + h->count[i]);
+    for (int i = 0; i < n; i++) if (len[i]) h->sym[at[len[i]]++] = (uint16_t)i;
+    return 0;
+}
+
+static int inf_sym(Inf *s, const Huff *h) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len < 16; len++) {
+        code |= (int)inf_bits(s, 1);
+        if (s->bad) return -1;
+        int count = h->count[len];
+        if (code - count < first) return h->sym[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+static int inf_codes(Inf *s, const Huff *lit, const Huff *dist) {
+    static const uint16_t lb[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    static const uint8_t  lx[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+    static const uint16_t db[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+    static const uint8_t  dx[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+    for (;;) {
+        int c = inf_sym(s, lit);
+        if (c < 0) return -1;
+        if (c == 256) return 0;
+        if (c < 256) {
+            if (s->len >= s->cap) return -1;
+            s->out[s->len++] = (uint8_t)c;
+            continue;
+        }
+        if (c > 285) return -1;
+        size_t n = lb[c - 257] + inf_bits(s, lx[c - 257]);
+        int d = inf_sym(s, dist);
+        if (d < 0 || d > 29) return -1;
+        size_t back = db[d] + inf_bits(s, dx[d]);
+        if (s->bad || back > s->len || n > s->cap - s->len) return -1;
+        for (; n; n--, s->len++) s->out[s->len] = s->out[s->len - back];
+    }
+}
+
+static int inf_run(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
+    Inf s = { in, in + in_len, 0, 0, 0, out, 0, out_len };
+    Huff lit, dist;
+    uint8_t len[320];
+    int last;
+    do {
+        last = (int)inf_bits(&s, 1);
+        int type = (int)inf_bits(&s, 2);
+        if (s.bad) return -1;
+        if (type == 0) {
+            s.bits = 0;
+            s.have = 0;
+            if (s.end - s.in < 4) return -1;
+            size_t n = (size_t)(s.in[0] | s.in[1] << 8);
+            if ((n ^ 0xFFFFu) != (size_t)(s.in[2] | s.in[3] << 8)) return -1;
+            s.in += 4;
+            if ((size_t)(s.end - s.in) < n || n > s.cap - s.len) return -1;
+            memcpy(s.out + s.len, s.in, n);
+            s.in += n;
+            s.len += n;
+        } else if (type == 1) {
+            for (int i = 0; i < 288; i++) len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+            if (inf_make(&lit, len, 288) != 0) return -1;
+            memset(len, 5, 30);
+            if (inf_make(&dist, len, 30) != 0 || inf_codes(&s, &lit, &dist) != 0) return -1;
+        } else if (type == 2) {
+            static const uint8_t order[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+            int nl = (int)inf_bits(&s, 5) + 257, nd = (int)inf_bits(&s, 5) + 1, nc = (int)inf_bits(&s, 4) + 4;
+            if (s.bad || nl > 286 || nd > 30) return -1;
+            memset(len, 0, sizeof(len));
+            for (int i = 0; i < nc; i++) len[order[i]] = (uint8_t)inf_bits(&s, 3);
+            if (s.bad || inf_make(&lit, len, 19) != 0) return -1;
+            uint8_t all[320] = {0};
+            for (int i = 0; i < nl + nd;) {
+                int c = inf_sym(&s, &lit), rep = 0;
+                uint8_t v = 0;
+                if (c < 0) return -1;
+                if (c < 16) { all[i++] = (uint8_t)c; continue; }
+                if (c == 16) { if (!i) return -1; v = all[i - 1]; rep = 3 + (int)inf_bits(&s, 2); }
+                else if (c == 17) rep = 3 + (int)inf_bits(&s, 3);
+                else rep = 11 + (int)inf_bits(&s, 7);
+                if (s.bad || i + rep > nl + nd) return -1;
+                while (rep--) all[i++] = v;
+            }
+            if (inf_make(&lit, all, nl) != 0 || inf_make(&dist, all + nl, nd) != 0 || inf_codes(&s, &lit, &dist) != 0) return -1;
+        } else {
+            return -1;
+        }
+    } while (!last);
+    return s.len == out_len ? 0 : -1;
+}
+
+static uint32_t up_crc(const uint8_t *p, size_t n) {
+    uint32_t t[256], c = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t v = i;
+        for (int k = 0; k < 8; k++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1;
+        t[i] = v;
+    }
+    while (n--) c = t[(c ^ *p++) & 255] ^ (c >> 8);
+    return ~c;
+}
+
+static uint32_t le(const uint8_t *p, int n) {
+    uint32_t v = 0;
+    while (n--) v = v << 8 | p[n];
+    return v;
+}
+
+/* A plain relative name: "assets/x.elf". */
+static int up_name_ok(const char *s) {
+    if (!*s || *s == '/' || *s == '.' || strlen(s) > 120) return 0;
+    for (const char *p = s; *p; p++) {
+        if (!isalnum((unsigned char)*p) && !strchr("._-/", *p)) return 0;
+        if (*p == '/' && (p[1] == '.' || p[1] == '/' || !p[1])) return 0;
+    }
+    return 1;
+}
+
+static int up_write(const char *path, const uint8_t *b, size_t n) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+    if (fd < 0) return -1;
+    size_t at = 0;
+    while (at < n) {
+        ssize_t w = write(fd, b + at, n - at);
+        if (w <= 0) break;
+        at += (size_t)w;
+    }
+    int bad = at != n || fsync(fd) != 0;
+    if (close(fd) != 0) bad = 1;
+    return bad ? -1 : 0;
+}
+
+/* Makes the folders above a file. */
+static void up_dirs(const char *path) {
+    char p[512];
+    snprintf(p, sizeof(p), "%s", path);
+    for (char *s = p + 1; *s; s++)
+        if (*s == '/') { *s = 0; mkdir(p, 0777); *s = '/'; }
+}
+
+/* Empties a folder of the updater, and only that. */
+static void up_clear(const char *dir, int depth) {
+    if (depth > 4 || strncmp(dir, UP_DIR "/", sizeof(UP_DIR)) != 0) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        char p[512];
+        struct stat st;
+        if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= (int)sizeof(p) || lstat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) up_clear(p, depth + 1);
+        else unlink(p);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+typedef struct { int n; char name[UP_FILES][128]; } UpList;
+
+/* Unpacks the app's folder from the zip to UP_DIR/new. */
+static int up_unpack(const uint8_t *z, size_t len, UpList *list) {
+    list->n = 0;
+    if (len < 22) return -1;
+    size_t e = len - 22;
+    while (e > 0 && len - e < 70000 && le(z + e, 4) != 0x06054b50u) e--;
+    if (le(z + e, 4) != 0x06054b50u) return -1;
+    size_t count = le(z + e + 10, 2), at = le(z + e + 16, 4);
+    for (size_t i = 0; i < count; i++) {
+        if (at > len || len - at < 46 || le(z + at, 4) != 0x02014b50u) return -1;
+        const uint8_t *c = z + at;
+        uint32_t method = le(c + 10, 2), crc = le(c + 16, 4), packed = le(c + 20, 4), size = le(c + 24, 4);
+        size_t nl = le(c + 28, 2), xl = le(c + 30, 2), cl = le(c + 32, 2), off = le(c + 42, 4);
+        if (len - at - 46 < nl) return -1;
+        char name[256];
+        snprintf(name, sizeof(name), "%.*s", (int)(nl < 255 ? nl : 255), (const char *)c + 46);
+        at += 46 + nl + xl + cl;
+        if (strncmp(name, UP_ID "/", sizeof(UP_ID)) != 0 || !nl || name[strlen(name) - 1] == '/') continue;
+        const char *rel = name + sizeof(UP_ID);
+        if (!up_name_ok(rel) || list->n >= UP_FILES || size > UP_MAX_FILE) return -1;
+        if (off > len || len - off < 30 || le(z + off, 4) != 0x04034b50u) return -1;
+        size_t body = off + 30 + le(z + off + 26, 2) + le(z + off + 28, 2);
+        if (body > len || len - body < packed) return -1;
+        uint8_t *out = (uint8_t *)malloc((size_t)size + 1);
+        if (!out) return -1;
+        int ok = method == 0 ? packed == size : method == 8 && inf_run(z + body, packed, out, size) == 0;
+        if (ok && method == 0) memcpy(out, z + body, size);
+        char path[512];
+        snprintf(path, sizeof(path), UP_DIR "/new/%s", rel);
+        up_dirs(path);
+        ok = ok && up_crc(out, size) == crc && up_write(path, out, size) == 0;
+        free(out);
+        if (!ok) { sb_log("update: '%s' could not be unpacked", rel); return -1; }
+        snprintf(list->name[list->n++], sizeof(list->name[0]), "%s", rel);
+        up_set("unpack", (int)((i + 1) * 100 / count), "");
+    }
+    static const char *need[] = { "eboot.bin", "sce_module/libc.prx", "sce_sys/param.json", "assets/ps5-streambuf.elf", "assets/ps5-usenet.elf" };
+    for (size_t k = 0; k < sizeof(need) / sizeof(need[0]); k++) {
+        int found = 0;
+        for (int i = 0; i < list->n; i++) found |= strcmp(list->name[i], need[k]) == 0;
+        if (!found) { sb_log("update: '%s' is not in the zip", need[k]); return -1; }
+    }
+    return 0;
+}
+
+/* ---- putting it in place ---- */
+
+/* Where the app is on the disk. Only a plain folder on the console's own drive is updated. */
+static int up_app_dir(char *out, size_t cap) {
+    char b[300] = {0};
+    int fd = open(UP_LINK, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == '/' || b[n - 1] == '\0')) b[--n] = 0;
+    size_t id = sizeof(UP_ID);
+    char eboot[400];
+    struct stat st, mine;
+    if (n <= (ssize_t)id || strncmp(b, UP_ROOT, sizeof(UP_ROOT) - 1) != 0 || strstr(b, "..") || strcmp(b + n - id, "/" UP_ID) != 0) return -1;
+    snprintf(eboot, sizeof(eboot), "%s/eboot.bin", b);
+    mkdir(UP_DIR, 0777);
+    if (lstat(b, &st) != 0 || !S_ISDIR(st.st_mode) || stat(eboot, &st) != 0 || stat(UP_DIR, &mine) != 0 || st.st_dev != mine.st_dev) return -1;
+    snprintf(out, cap, "%s", b);
+    return 0;
+}
+
+static int up_copy(const char *from, const char *to) {
+    struct stat st;
+    int fd = open(from, O_RDONLY);
+    if (fd < 0) return -1;
+    uint8_t *b = fstat(fd, &st) == 0 && st.st_size >= 0 && (uint64_t)st.st_size <= UP_MAX_FILE ? (uint8_t *)malloc((size_t)st.st_size + 1) : NULL;
+    size_t at = 0;
+    ssize_t n = 0;
+    while (b && at < (size_t)st.st_size && (n = read(fd, b + at, (size_t)st.st_size - at)) > 0) at += (size_t)n;
+    int bad = !b || at != (size_t)st.st_size;
+    close(fd);
+    if (!bad) { up_dirs(to); bad = up_write(to, b, at) != 0; }
+    free(b);
+    return bad ? -1 : 0;
+}
+
+/* Every file of the old version is copied first. Each new one then replaces its
+ * old one in a single step, the program itself last. */
+static int up_swap(const char *app, const UpList *list) {
+    unsigned char a[32], b[32];
+    char now[600], fresh[512], old[512];
+    int change[UP_FILES] = {0}, had[UP_FILES] = {0}, done = 0, bad = 0;
+    up_clear(UP_DIR "/old", 0);
+    for (int i = 0; i < list->n && !bad; i++) {
+        snprintf(now, sizeof(now), "%s/%s", app, list->name[i]);
+        snprintf(fresh, sizeof(fresh), UP_DIR "/new/%s", list->name[i]);
+        snprintf(old, sizeof(old), UP_DIR "/old/%s", list->name[i]);
+        had[i] = access(now, F_OK) == 0;
+        if (up_sha_file(fresh, a) != 0) bad = 1;
+        else if (had[i] && up_sha_file(now, b) == 0 && memcmp(a, b, 32) == 0) continue;
+        else if (had[i] && up_copy(now, old) != 0) bad = 1;
+        change[i] = 1;
+    }
+    if (bad) return -1;
+    int order[UP_FILES], n = 0;
+    for (int last = 0; last < 2; last++)
+        for (int i = 0; i < list->n; i++)
+            if (change[i] && (strcmp(list->name[i], "eboot.bin") == 0) == last) order[n++] = i;
+    for (; done < n; done++) {
+        const char *f = list->name[order[done]];
+        snprintf(now, sizeof(now), "%s/%s", app, f);
+        snprintf(fresh, sizeof(fresh), UP_DIR "/new/%s", f);
+        up_dirs(now);
+        if (rename(fresh, now) != 0) { sb_log("update: '%s' could not be replaced errno=%d", f, errno); break; }
+    }
+    if (done == n) { sb_log("update: %d files replaced", n); return 0; }
+    for (int k = done - 1; k >= 0; k--) { /* back to how it was */
+        const char *f = list->name[order[k]];
+        snprintf(now, sizeof(now), "%s/%s", app, f);
+        snprintf(old, sizeof(old), UP_DIR "/old/%s", f);
+        if (had[order[k]] ? up_copy(old, fresh) != 0 || rename(fresh, now) != 0 : unlink(now) != 0) sb_log("update: '%s' could not be put back", f);
+    }
+    return -1;
+}
+
+static const char *up_run(const char *version) {
+    char app[300], url[512];
+    if (up_app_dir(app, sizeof(app)) != 0) return "place";
+    up_clear(UP_DIR "/new", 0);
+    snprintf(url, sizeof(url), UP_BASE "v%s/Nuvio-RS-PS5-v%s.zip.sig", version, version);
+    size_t len = 0, want = 0;
+    unsigned char sha[32], got[32];
+    char *text = (char *)up_get(url, 4096, &len, 0);
+    if (!text) return "unsigned";
+    int signed_ok = strlen(text) == len && up_check_sig(text, version, &want, sha) == 0;
+    free(text);
+    if (!signed_ok) return "signature";
+    url[strlen(url) - 4] = 0;
+    uint8_t *zip = up_get(url, UP_MAX_ZIP, &len, 1);
+    if (!zip) return "download";
+    up_set("check", 100, "");
+    UpList *list = (UpList *)calloc(1, sizeof(*list));
+    const char *err = NULL;
+    if (len != want || mbedtls_sha256(zip, len, got, 0) != 0 || memcmp(got, sha, 32) != 0) err = "signature";
+    else if (!list || up_unpack(zip, len, list) != 0) err = "unpack";
+    free(zip);
+    if (!err) {
+        up_set("ready", 100, "");
+        sb_log("update: %s is ready, waiting for the app to close", version);
+        struct timespec w = { 0, 300000000L };
+        while (up_app_open() && !g_stop) nanosleep(&w, NULL);
+        if (g_stop) err = "stopped";
+        else {
+            up_set("install", 100, "");
+            struct timespec s = { 1, 500000000L };
+            nanosleep(&s, NULL);
+            if (up_swap(app, list) != 0) err = "swap";
+        }
+    }
+    free(list);
+    up_clear(UP_DIR "/new", 0);
+    return err;
+}
+
+static void *up_thread(void *arg) {
+    (void)arg;
+    char v[24];
+    pthread_mutex_lock(&g_up_mu);
+    snprintf(v, sizeof(v), "%s", g_up.version);
+    pthread_mutex_unlock(&g_up_mu);
+    const char *err = up_run(v);
+    sb_log("update: %s %s", v, err ? err : "installed");
+    up_set(err ? "failed" : "done", err ? 0 : 100, err ? err : "");
+    pthread_mutex_lock(&g_up_mu);
+    g_up.busy = 0;
+    pthread_mutex_unlock(&g_up_mu);
+    return NULL;
+}
+
+static void handle_update(int cfd, const char *method, const char *query) {
+    char body[200], version[24] = {0}, current[24] = {0};
+    if (strcmp(method, "GET") == 0) {
+        pthread_mutex_lock(&g_up_mu);
+        snprintf(body, sizeof(body), "{\"state\":\"%s\",\"percent\":%d,\"version\":\"%s\",\"error\":\"%s\"}", g_up.state, g_up.percent, g_up.version, g_up.error);
+        pthread_mutex_unlock(&g_up_mu);
+        send_json(cfd, 200, "OK", body);
+        close(cfd);
+        return;
+    }
+    (void)get_query_param(query, "version", version, sizeof(version));
+    (void)get_query_param(query, "current", current, sizeof(current));
+    if (strcmp(method, "POST") != 0 || !peer_is_loopback(cfd) || up_version(current) < 0 || up_version(version) <= up_version(current)) {
+        send_json(cfd, 400, "Bad Request", "{\"error\":\"not a newer version\"}");
+        close(cfd);
+        return;
+    }
+    pthread_mutex_lock(&g_up_mu);
+    int start = !g_up.busy;
+    g_up.holders++;
+    if (start) {
+        g_up.busy = 1;
+        g_up.percent = 0;
+        g_up.error[0] = 0;
+        snprintf(g_up.state, sizeof(g_up.state), "download");
+        snprintf(g_up.version, sizeof(g_up.version), "%s", version);
+    }
+    pthread_mutex_unlock(&g_up_mu);
+    if (start && spawn_detached(up_thread, NULL) != 0) {
+        up_set("failed", 0, "stopped");
+        pthread_mutex_lock(&g_up_mu);
+        g_up.busy = 0;
+        pthread_mutex_unlock(&g_up_mu);
+    }
+    send_json(cfd, 200, "OK", "{\"ok\":true}");
+    /* Until the app is gone: its end of this connection closes with it. */
+    char b[16];
+    for (;;) {
+        ssize_t n = recv(cfd, b, sizeof(b), 0);
+        if (n > 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !g_stop)) continue;
+        break;
+    }
+    pthread_mutex_lock(&g_up_mu);
+    g_up.holders--;
+    pthread_mutex_unlock(&g_up_mu);
+    close(cfd);
+}

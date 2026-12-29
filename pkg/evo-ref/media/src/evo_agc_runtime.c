@@ -175,6 +175,9 @@ static const struct {
     [EVO_VO_RATE_119_88]  = { UINT64_C(0xF), "119.88 Hz" },
 };
 
+/* The output rate was changed by evo_agc_runtime_set_output_rate. */
+static int g_output_rate_set;
+
 /* Output-mode readback. ABI verified in third_party/ps5-opengl
  * (ps5_agc_native_runtime.c: runtime_resolution_status_t). */
 typedef struct evo_vo_resolution_status {
@@ -1513,6 +1516,7 @@ int evo_agc_runtime_init(int width, int height, int hdr)
     evo_boot_log("agc display 120hz support probe rc=%d (%s)",
                  sup120, g_agc_dev.supports_120hz ? "YES" : "NO");
 
+    g_output_rate_set = 0;
     g_agc_dev.output_rate = EVO_VO_RATE_DEFAULT;
     g_agc_dev.rate_supported = 1u << EVO_VO_RATE_DEFAULT;
     if (g_agc_dev.supports_120hz)
@@ -1758,7 +1762,9 @@ void evo_agc_runtime_shutdown(void)
     agc_upscale_release();
 
     if (g_agc_dev.video_handle >= 0) {
-        if (g_agc_dev.output_rate != EVO_VO_RATE_DEFAULT || g_agc_dev.is_120hz) {
+        /* Only a rate set here is put back. The console may run at 120 Hz by
+         * itself, and switching that on the way out restarts the HDMI link. */
+        if (g_output_rate_set) {
             evo_boot_log("agc shutdown: restoring default output mode (was %s)",
                          k_vo_rates[g_agc_dev.output_rate].name);
             sceVideoOutConfigureOutput(g_agc_dev.video_handle, k_vo_rates[EVO_VO_RATE_DEFAULT].mode, NULL, NULL, 0);
@@ -3104,6 +3110,7 @@ int evo_agc_runtime_set_output_rate(evo_vo_rate rate)
 
     if (rc == 0) {
         g_agc_dev.output_rate = rate;
+        g_output_rate_set = rate != EVO_VO_RATE_DEFAULT;
         g_agc_dev.is_120hz = (rate == EVO_VO_RATE_119_88) ? 1 : 0;
         g_agc_dev.current_refresh_rate = (int)(vres.refresh_rate != 0 ? vres.refresh_rate : vout.refresh_rate);
     }

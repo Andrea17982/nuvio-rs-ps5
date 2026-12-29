@@ -17,7 +17,7 @@ const MAX_ENTRIES: usize = 80;
 const MAX_NEXT_UP: usize = 32; // CW_MAX_NEXT_UP_LOOKUPS
 /// Shorter views are not worth resuming.
 const MIN_POS_MS: i64 = 30_000;
-const DAY_MS: i64 = 86_400_000;
+pub const DAY_MS: i64 = 86_400_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
@@ -98,7 +98,7 @@ impl Entry {
 }
 
 /// Start of the day in `2026-12-28...`, Unix milliseconds.
-fn day_ms(s: &str) -> Option<i64> {
+pub fn day_ms(s: &str) -> Option<i64> {
     parse_time(&format!("{}T00:00:00", s.get(..10)?)).map(|t| t * 1000)
 }
 
@@ -155,7 +155,7 @@ impl Progress {
 
     /// Stores where playback stopped. A finished title leaves the row, or moves
     /// on to its `next` episode. Returns true when something changed.
-    pub fn record(&mut self, mut e: Entry, ended: bool, next: Option<(u16, u16, String)>) -> bool {
+    pub fn record(&mut self, mut e: Entry, ended: bool, next: Option<(u16, u16, String, String)>) -> bool {
         let finished = ended || (e.dur_ms > 0 && e.pos_ms >= e.dur_ms / 100 * 92);
         if !finished && e.pos_ms < MIN_POS_MS {
             return false;
@@ -164,7 +164,12 @@ impl Progress {
         self.done.retain(|(id, _)| *id != e.id);
         if finished {
             match next {
-                Some((s, n, title)) => {
+                Some((s, n, title, released)) => {
+                    // With a date the card can say when it airs, and later that it is new.
+                    if day_ms(&released).is_some() {
+                        e.seed = (e.season, e.episode);
+                    }
+                    e.released = released;
                     e.season = s;
                     e.episode = n;
                     e.ep_title = title;

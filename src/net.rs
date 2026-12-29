@@ -273,6 +273,26 @@ pub fn request(req: &HttpRequest<'_>) -> Option<HttpResponse> {
     parse_response(&hdrs)
 }
 
+/// Asks the stream helper to get a newer version and install it once this app is closed.
+/// The connection stays open on purpose: the helper sees by it that the app still runs.
+pub fn start_update(version: &str, current: &str) -> bool {
+    let ask = format!("POST /update?version={}&current={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\n\r\n", version, current, STREAMBUF_PORT);
+    unsafe {
+        let fd = match dial(STREAMBUF_PORT) {
+            Some(fd) => fd,
+            None => return false,
+        };
+        let mut b = [0u8; 256];
+        let sent = send(fd, ask.as_ptr() as *const c_void, ask.len(), MSG_NOSIGNAL);
+        let n = if sent == ask.len() as isize && ready(fd, POLLIN, 5000) { recv(fd, b.as_mut_ptr() as *mut c_void, b.len(), 0) } else { 0 };
+        if n > 12 && b.starts_with(b"HTTP/1.1 200") {
+            return true;
+        }
+        close(fd);
+        false
+    }
+}
+
 /// The ELF loader that comes with the jailbreak.
 const ELF_LOADER_PORT: u16 = 9021;
 /// The app's own folder, as the app sees it and as it is on the disk.

@@ -48,7 +48,7 @@
 #error "build mbedtls with MBEDTLS_THREADING_C and MBEDTLS_THREADING_PTHREAD"
 #endif
 
-#define SB_VERSION        "0.7.4"
+#define SB_VERSION        "0.8.1"
 #define SB_PORT           8787
 #define SB_CHUNK_SIZE     (2u * 1024u * 1024u)   /* 2 MiB aligned chunks */
 #define SB_CACHE_SLOTS    64                     /* 64 * 2 MiB = 128 MiB RAM cache */
@@ -188,6 +188,8 @@ typedef struct {
     char port[16];
     char path[SB_URL_MAX];
     char raw[SB_URL_MAX];
+    char host_line[280];   /* for the Host header: with the port when it is not the usual one */
+    char login[400];       /* a whole Authorization line, or empty */
 } ParsedUrl;
 
 static int hex_val(char c) {
@@ -218,6 +220,40 @@ static int url_decode(const char *src, char *dst, size_t dst_sz) {
     return 0;
 }
 
+/* "user:password" out of a link as a Basic login line. */
+static int login_line(const char *s, size_t len, char *dst, size_t cap) {
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    unsigned char raw[256];
+    size_t n = 0;
+    int colon = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (n + 2 >= sizeof(raw)) return -1;
+        if (s[i] == ':') colon = 1;
+        if (s[i] == '%' && i + 2 < len && hex_val(s[i + 1]) >= 0 && hex_val(s[i + 2]) >= 0) {
+            raw[n++] = (unsigned char)(hex_val(s[i + 1]) << 4 | hex_val(s[i + 2]));
+            i += 2;
+        } else {
+            raw[n++] = (unsigned char)s[i];
+        }
+    }
+    if (!colon) raw[n++] = ':';
+    size_t at = (size_t)snprintf(dst, cap, "Authorization: Basic ");
+    if (at + (n + 2) / 3 * 4 + 3 > cap) return -1;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)raw[i] << 16 | (i + 1 < n ? (unsigned)raw[i + 1] << 8 : 0) | (i + 2 < n ? raw[i + 2] : 0);
+        dst[at++] = b64[v >> 18];
+        dst[at++] = b64[v >> 12 & 63];
+        dst[at++] = i + 1 < n ? b64[v >> 6 & 63] : '=';
+        dst[at++] = i + 2 < n ? b64[v & 63] : '=';
+    }
+    memcpy(dst + at, "\r\n", 3);
+    return 0;
+}
+
+static int same_server(const ParsedUrl *a, const ParsedUrl *b) {
+    return strcasecmp(a->scheme, b->scheme) == 0 && strcasecmp(a->host, b->host) == 0 && strcmp(a->port, b->port) == 0;
+}
+
 static int parse_url(const char *url, ParsedUrl *out) {
     memset(out, 0, sizeof(*out));
     snprintf(out->raw, sizeof(out->raw), "%s", url);
@@ -230,13 +266,20 @@ static int parse_url(const char *url, ParsedUrl *out) {
     out->scheme[slen] = '\0';
 
     const char *p = sep + 3;
-    const char *slash = strchr(p, '/');
-    size_t hplen = slash ? (size_t)(slash - p) : strlen(p);
-    if (hplen == 0 || hplen >= 280) return -1;
+    size_t hplen = strcspn(p, "/?");
+    const char *slash = p[hplen] ? p + hplen : NULL;
+    char hostport[1024];
+    if (hplen == 0 || hplen >= sizeof(hostport)) return -1;
 
-    char hostport[280];
     memcpy(hostport, p, hplen);
     hostport[hplen] = '\0';
+    /* "user:password@host": the login is not the host, and must not get into the log. */
+    char *at = strrchr(hostport, '@');
+    if (at) {
+        if (at > hostport && login_line(hostport, (size_t)(at - hostport), out->login, sizeof(out->login)) != 0) return -1;
+        memmove(hostport, at + 1, strlen(at + 1) + 1);
+    }
+    if (!hostport[0] || strlen(hostport) >= 256) return -1;
 
     char *colon = strrchr(hostport, ':');
     if (colon) {
@@ -249,30 +292,64 @@ static int parse_url(const char *url, ParsedUrl *out) {
                  strcasecmp(out->scheme, "https") == 0 ? "443" : "80");
     }
 
-    if (slash) {
-        snprintf(out->path, sizeof(out->path), "%s", slash);
-    } else {
-        snprintf(out->path, sizeof(out->path), "/");
+    int usual = strcmp(out->port, strcasecmp(out->scheme, "https") == 0 ? "443" : "80") == 0;
+    snprintf(out->host_line, sizeof(out->host_line), usual ? "%s" : "%s:%s", out->host, out->port);
+
+    /* A space would end the address in the request. */
+    size_t j = 0;
+    if (!slash || *slash != '/') out->path[j++] = '/';
+    for (const char *s = slash; s && *s; s++) {
+        if (j + 4 > sizeof(out->path)) return -1;
+        if ((unsigned char)*s <= ' ' || *s == 0x7F) j += (size_t)snprintf(out->path + j, 4, "%%%02X", (unsigned char)*s);
+        else out->path[j++] = *s;
     }
+    out->path[j] = '\0';
     return 0;
+}
+
+/* Takes "." and ".." out of a path; what follows '?' stays. */
+static void clean_path(char *path) {
+    size_t end = strcspn(path, "?"), r = 0, w = 0;
+    while (r < end) { /* always at a '/' */
+        size_t n = 1;
+        while (r + n < end && path[r + n] != '/') n++;
+        int one = n == 2 && path[r + 1] == '.', two = n == 3 && path[r + 1] == '.' && path[r + 2] == '.';
+        if (two) while (w > 0 && path[--w] != '/') {}
+        if (one || two) {
+            if (r + n >= end) path[w++] = '/';
+        } else {
+            memmove(path + w, path + r, n);
+            w += n;
+        }
+        r += n;
+    }
+    memmove(path + w, path + end, strlen(path + end) + 1);
 }
 
 static int resolve_redirect(const ParsedUrl *base, const char *loc, ParsedUrl *out) {
     char full[SB_URL_MAX];
-    if (strstr(loc, "://")) {
-        snprintf(full, sizeof(full), "%s", loc);
-    } else if (loc[0] == '/') {
-        int def_port = (strcasecmp(base->scheme, "https") == 0 && strcmp(base->port, "443") == 0) ||
-                       (strcasecmp(base->scheme, "http") == 0 && strcmp(base->port, "80") == 0);
-        if (def_port) {
-            snprintf(full, sizeof(full), "%s://%s%s", base->scheme, base->host, loc);
-        } else {
-            snprintf(full, sizeof(full), "%s://%s:%s%s", base->scheme, base->host, base->port, loc);
-        }
+    size_t word = strspn(loc, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-.");
+    int n;
+    if (word > 0 && strncmp(loc + word, "://", 3) == 0) {
+        n = snprintf(full, sizeof(full), "%s", loc);
+    } else if (loc[0] == '/' && loc[1] == '/') {
+        n = snprintf(full, sizeof(full), "%s:%s", base->scheme, loc);
+    } else if (!loc[0] || (word > 0 && loc[word] == ':')) {
+        return -1; /* nothing, or something like "mailto:" */
     } else {
-        return -1;
+        /* Next to the old address; "/x" from the top, "?x" the same file. */
+        size_t keep = loc[0] == '/' ? 0 : strcspn(base->path, "?");
+        if (loc[0] != '/' && loc[0] != '?') while (keep > 0 && base->path[keep - 1] != '/') keep--;
+        char path[SB_URL_MAX];
+        n = snprintf(path, sizeof(path), "%.*s%s", (int)keep, base->path, loc);
+        if (n < 0 || (size_t)n >= sizeof(path)) return -1;
+        clean_path(path);
+        n = snprintf(full, sizeof(full), "%s://%s%s", base->scheme, base->host_line, path);
     }
-    return parse_url(full, out);
+    if (n < 0 || (size_t)n >= sizeof(full) || parse_url(full, out) != 0) return -1;
+    /* The login is for this server only. */
+    if (!out->login[0] && same_server(base, out)) memcpy(out->login, base->login, sizeof(out->login));
+    return 0;
 }
 
 static int get_query_param(const char *query, const char *key, char *dst, size_t dst_sz) {
@@ -387,13 +464,14 @@ static int tcp_connect_host(const char *host, const char *port) {
     return fd;
 }
 
+/* Blocking sockets: EAGAIN means the time is up, so do not ask for another try. */
 static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     int fd = *(int *)ctx;
     for (;;) {
         ssize_t n = send(fd, buf, len, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_WRITE;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_TIMEOUT;
             sb_log("bio_send errno=%d", errno);
             return -1;
         }
@@ -407,7 +485,7 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
         ssize_t n = recv(fd, buf, len, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_READ;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_TIMEOUT;
             sb_log("bio_recv errno=%d", errno);
             return -1;
         }
@@ -697,13 +775,13 @@ static int probe_upstream(const ParsedUrl *orig, MetaInfo *meta) {
         SbConn c;
         if (conn_connect(&c, &cur) != 0) return -1;
 
-        char req[SB_URL_MAX + 800];
+        char req[SB_URL_MAX + 1400];
         int rlen = snprintf(req, sizeof(req),
             "HEAD %s HTTP/1.1\r\n"
-            "Host: %s\r\n"
+            "Host: %s\r\n%s"
             "Connection: close\r\n"
             "User-Agent: ps5-streambuf/%s\r\n\r\n",
-            cur.path, cur.host, SB_VERSION);
+            cur.path, cur.host_line, cur.login, SB_VERSION);
         if (conn_send_all(&c, req, (size_t)rlen) != 0) { conn_close(&c); return -1; }
 
         char hdr[8192], left[8192];
@@ -738,14 +816,14 @@ static int probe_upstream(const ParsedUrl *orig, MetaInfo *meta) {
         for (int hop = 0; hop <= SB_MAX_REDIRECTS; hop++) {
             SbConn c;
             if (conn_connect(&c, &cur) != 0) return -1;
-            char req[SB_URL_MAX + 800];
+            char req[SB_URL_MAX + 1400];
             int rlen = snprintf(req, sizeof(req),
                 "GET %s HTTP/1.1\r\n"
-                "Host: %s\r\n"
+                "Host: %s\r\n%s"
                 "Range: bytes=0-0\r\n"
                 "Connection: close\r\n"
                 "User-Agent: ps5-streambuf/%s\r\n\r\n",
-                cur.path, cur.host, SB_VERSION);
+                cur.path, cur.host_line, cur.login, SB_VERSION);
             if (conn_send_all(&c, req, (size_t)rlen) != 0) { conn_close(&c); return -1; }
 
             char hdr[8192], left[8192];
@@ -925,14 +1003,14 @@ static int fetch_once(const ParsedUrl *orig, int64_t start, int64_t end, Sink *s
             }
         }
 
-        char req[SB_URL_MAX + 800];
+        char req[SB_URL_MAX + 1400];
         int rlen = snprintf(req, sizeof(req),
             "GET %s HTTP/1.1\r\n"
-            "Host: %s\r\n"
+            "Host: %s\r\n%s"
             "Range: bytes=%lld-%lld\r\n"
             "Connection: keep-alive\r\n"
             "User-Agent: ps5-streambuf/%s\r\n\r\n",
-            cur.path, cur.host, (long long)start, (long long)end, SB_VERSION);
+            cur.path, cur.host_line, cur.login, (long long)start, (long long)end, SB_VERSION);
         char hdr[8192], left[8192];
         size_t lrem = 0;
         if (conn_send_all(c, req, (size_t)rlen) != 0 ||
@@ -1430,6 +1508,8 @@ static void handle_fetch(int cfd, const char *method, const char *query, const F
             return;
         }
 
+        set_timeouts(c->fd, 30); /* the app waits this long for slow add-ons */
+
         char req[SB_URL_MAX + 7168];
         char clen_line[64] = "";
         if (fwd && (fwd->body_len > 0 || strcmp(method, "POST") == 0)) {
@@ -1437,12 +1517,12 @@ static void handle_fetch(int cfd, const char *method, const char *query, const F
         }
         int rlen = snprintf(req, sizeof(req),
             "%s %s HTTP/1.1\r\n"
-            "Host: %s\r\n"
+            "Host: %s\r\n%s"
             "%s%s"
             "Accept-Encoding: identity\r\n"
             "Connection: keep-alive\r\n"
             "User-Agent: ps5-streambuf/%s\r\n\r\n",
-            method, cur.path, cur.host, fwd ? fwd->headers : "", clen_line, SB_VERSION);
+            method, cur.path, cur.host_line, has_auth ? "" : cur.login, fwd ? fwd->headers : "", clen_line, SB_VERSION);
         if (rlen < 0 || (size_t)rlen >= sizeof(req)) {
             conn_free(c);
             send_json(cfd, 400, "Bad Request", "{\"error\":\"request too large\"}");
@@ -1547,7 +1627,7 @@ static void handle_fetch(int cfd, const char *method, const char *query, const F
                     whole = br_read_line(&br, line, sizeof(line)) == 0;
                     break;
                 }
-                if (len + chunk_sz > SB_FETCH_MAX_BYTES) chunk_sz = SB_FETCH_MAX_BYTES - len;
+                if (chunk_sz > SB_FETCH_MAX_BYTES - len) chunk_sz = SB_FETCH_MAX_BYTES - len;
                 if (len + chunk_sz > cap) {
                     size_t ncap = cap;
                     while (ncap < len + chunk_sz) ncap *= 2u;
@@ -1878,6 +1958,8 @@ static int header_is_local(const char *hdr, const char *name) {
     return 1; /* not sent */
 }
 
+#include "update.h"
+
 static void *handle_client(void *arg) {
     int cfd = *(int *)arg;
     free(arg);
@@ -1938,6 +2020,11 @@ static void *handle_client(void *arg) {
         pthread_mutex_unlock(&g_stat_mu);
         send_json(cfd, 200, "OK", body);
         close(cfd);
+        return NULL;
+    }
+
+    if (strcmp(target, "/update") == 0) {
+        handle_update(cfd, method, query);
         return NULL;
     }
 
@@ -2263,6 +2350,15 @@ int main(void) {
         if (spawn_detached(handle_client, arg) != 0) close(cfd);
     }
 
+    /* Never in the middle of replacing the files of the app. */
+    for (int i = 0; i < 100; i++) {
+        pthread_mutex_lock(&g_up_mu);
+        int now = strcmp(g_up.state, "install") == 0;
+        pthread_mutex_unlock(&g_up_mu);
+        if (!now) break;
+        struct timespec w = {0, 200000000L};
+        nanosleep(&w, NULL);
+    }
     sb_log("stopped cleanly");
     if (g_log_fp) fclose(g_log_fp);
     return 0;

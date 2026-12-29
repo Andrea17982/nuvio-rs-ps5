@@ -472,6 +472,13 @@ int nuvio_img_take(const char *url, int *out_w, int *out_h,
     return ret;
 }
 
+/* Clock for the retries in image.rs. */
+int64_t nuvio_img_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 int nuvio_img_is_known(const char *url) {
     if (!url) return 0;
     pthread_mutex_lock(&g_mu);

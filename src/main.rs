@@ -1,4 +1,4 @@
-//! nuvio-rs v0.14.6 — Nuvio Android TV port for PS5 (PPSA98787).
+//! nuvio-rs v0.14.8 — Nuvio Android TV port for PS5 (PPSA98787).
 //! Native Rust UI (no browser) backed by the verified EVO AGC GPU 4K HDR10/DV
 //! player, libSceVideodec2 hardware decode, FFmpeg/libdav1d, and libSceAudioOut.
 
@@ -441,10 +441,10 @@ fn detail_to_meta_update(state: &mut AppState, idx: usize, detail: &addons::Meta
             item.episodes = eps;
         }
     }
-    // Prefer the addon's IMDb id for built-in Usenet when present.
+    // Next to its own ID, never in its place: library and progress go by that one.
     if let Some(imdb) = &detail.imdb_id {
         if imdb.starts_with("tt") && !item.id.starts_with("tt") {
-            item.id = imdb.clone();
+            item.imdb = imdb.clone();
         }
     }
 }
@@ -486,12 +486,13 @@ struct Feeds {
 const PAGE_TIMEOUT: i64 = 15;
 
 /// Downloads the manifests that are missing; Home reloads when they are in.
-fn fetch_manifests(feeds: &mut Feeds, store: &AddonStore) {
+/// `again`: also the ones that are there. The old one stays until a new one has arrived.
+fn fetch_manifests(feeds: &mut Feeds, store: &AddonStore, again: bool) {
     bg::cancel(Slot::Manifest);
     feeds.manifest += 1;
     feeds.manifests_left = 0;
     for (i, a) in store.addons.iter().enumerate() {
-        if a.enabled && a.manifest.is_none() {
+        if a.enabled && (again || a.manifest.is_none()) {
             let url = a.url.clone();
             feeds.manifests_left += 1;
             bg::submit(Slot::Manifest, feeds.manifest, i, true, Box::new(move || {
@@ -635,7 +636,7 @@ fn request_trailer(state: &AppState, store: &AddonStore) {
         Some(m) if m.trailer.is_empty() && !m.id.is_empty() => m,
         _ => return,
     };
-    let (kind, id) = (m.media_type.api_str(), m.id.clone());
+    let (kind, own, id) = (m.media_type.api_str(), m.id.clone(), String::from(m.lookup_id()));
     let mut bases = addons::meta_sources(store, "", kind, &id);
     bases.retain(|b| *b != m.addon_base);
     bases.truncate(4);
@@ -646,7 +647,7 @@ fn request_trailer(state: &AppState, store: &AddonStore) {
     bg::cancel(Slot::Trailer);
     bg::submit(Slot::Trailer, 0, 0, true, Box::new(move || {
         let found = bases.iter().find_map(|b| addons::fetch_meta(b, kind, &id, 8, addons::DEFAULT_MAX_BYTES).and_then(|d| d.trailer_source));
-        Got::Trailer(format!("{}\u{1}{}", id, found.unwrap_or_default()))
+        Got::Trailer(format!("{}\u{1}{}", own, found.unwrap_or_default()))
     }));
 }
 
@@ -716,6 +717,8 @@ fn load_progress(state: &mut AppState, acc: &Account) {
     state.outbox = share::Outbox::load(state.progress.beside("outbox"));
     if !state.share {
         state.outbox.ops.clear();
+    } else if acc.signed_in() && acc.profile != 0 {
+        state.queue_saved();
     }
     state.files.load_marks();
     state.rebuild_home();
@@ -769,8 +772,9 @@ fn start_sync(state: &mut AppState, acc: &Account) {
 fn sign_out(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &mut AddonStore, acc: &mut Account) {
     *acc = Account::default();
     let _ = acc.save();
-    // The next person decides for themselves.
-    state.set_share(false);
+    // What was not sent stays behind with this account.
+    state.outbox.ops.clear();
+    state.share_dirty = true;
     let _ = save_shared(state);
     state.recent_searches.clear();
     state.settings_dirty = true;
@@ -786,7 +790,7 @@ fn sign_out(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &mut Addo
     state.account_picking = false;
     state.account_focus = 0;
     show_account(state, acc);
-    fetch_manifests(feeds, store);
+    fetch_manifests(feeds, store, false);
     reload_catalogs(fd, state, feeds, store);
     log_bytes(fd, b"[nuvio-rs] account signed out");
 }
@@ -884,8 +888,12 @@ fn finish_sync(
                     if changed {
                         let _ = addons::save_addons(store, addons::ADDONS_PATH);
                         state.toast = state.account_message.clone();
-                        fetch_manifests(feeds, store);
+                        fetch_manifests(feeds, store, false);
                         reload_catalogs(fd, state, feeds, store);
+                    }
+                    if core::mem::take(&mut state.share_notice) {
+                        state.settings_dirty = true;
+                        state.toast = String::from(app::SYNC_NOTICE);
                     }
                 }
             }
@@ -1063,6 +1071,12 @@ fn pump_background(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &m
                 changed |= n > 0;
                 log_bytes(fd, format!("[nuvio-rs] episode lengths: {} known, {} filled in", list.len(), n).as_bytes());
             }
+            (Slot::Update, got) if done.idx == 1 => {
+                state.update_progress(if let Got::Bytes(b) = &got { Some(b) } else { None });
+                if !matches!(state.update_stage, app::UpdateStage::Working(_)) {
+                    log_bytes(fd, format!("[nuvio-rs] update: {:?}", state.update_stage).as_bytes());
+                }
+            }
             (Slot::Update, got) => {
                 // Without an answer it is tried again at the next start.
                 if let Got::Bytes(body) = got {
@@ -1138,9 +1152,10 @@ fn detail_arrived(state: &mut AppState, feeds: &mut Feeds, store: &AddonStore, i
 
 fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, store: &AddonStore, dcfg: &DebridConfig) {
     let idx = state.detail_meta_idx;
-    let (media_type, needs_detail) = match state.metas.get(idx) {
-        // The seed titles come with episodes; add-on series get them from the details.
-        Some(m) => (m.media_type, m.media_type == MediaType::Series && m.episodes.is_empty()),
+    // The seed titles come with episodes; add-on series get them from the details.
+    let needs_detail = state.needs_detail();
+    let media_type = match state.metas.get(idx) {
+        Some(m) => m.media_type,
         None => return,
     };
     let type_str = media_type.api_str();
@@ -1157,7 +1172,8 @@ fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, s
         // Play was pressed before the episodes were there.
         state.go_to_resume_episode();
     }
-    let id_base = state.metas.get(idx).map(|m| m.id.clone()).unwrap_or_default();
+    let id_base = state.metas.get(idx).map(|m| String::from(m.lookup_id())).unwrap_or_default();
+    let own_id = state.metas.get(idx).map(|m| m.id.clone()).unwrap_or_default();
 
     let (episode_id, season, ep_num) = match state.metas.get(idx) {
         Some(m) if m.media_type == MediaType::Series => {
@@ -1195,7 +1211,16 @@ fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, s
             _ => Got::Failed,
         }));
     }
-    for mut src in addons::stream_sources(store, type_str, &req_id) {
+    let mut asks: Vec<(addons::StreamSource, String)> = addons::stream_sources(store, type_str, &req_id).into_iter().map(|s| (s, req_id.clone())).collect();
+    // The add-on that lists a film under its own ID is asked with that one.
+    if media_type != MediaType::Series && own_id != req_id {
+        for s in addons::stream_sources(store, type_str, &own_id) {
+            if !asks.iter().any(|(a, _)| a.base == s.base) {
+                asks.push((s, own_id.clone()));
+            }
+        }
+    }
+    for (mut src, ask_id) in asks {
         let plain = src.label.clone();
         let mut n = 2;
         while names.contains(&src.label) {
@@ -1203,7 +1228,7 @@ fn load_streams_for_detail(fd: c_int, state: &mut AppState, feeds: &mut Feeds, s
             n += 1;
         }
         names.push(src.label.clone());
-        let (id, dcfg, order) = (req_id.clone(), dcfg.clone(), state.sort_order);
+        let (id, dcfg, order) = (ask_id, dcfg.clone(), state.sort_order);
         jobs.push(Box::new(move || {
             let list = match addons::fetch_streams(&src.base, type_str, &id, 20, addons::DEFAULT_MAX_BYTES) {
                 Some(l) => l,
@@ -1267,16 +1292,17 @@ fn handle_action(
     match action {
         AppAction::None => None,
         AppAction::ExitApp => None,
+        AppAction::UpdateStart => {
+            let version = state.update_latest.clone();
+            log_bytes(fd, format!("[nuvio-rs] update to {} started", version).as_bytes());
+            state.update_asked = unsafe { nuvio_now_ms() };
+            bg::submit(Slot::Update, 0, 1, false, Box::new(move || {
+                if net::start_update(&version, app::VERSION) { Got::Bytes(b"{\"state\":\"download\"}".to_vec()) } else { Got::Failed }
+            }));
+            None
+        }
         AppAction::LoadDetailMeta => {
-            if !state.start_over {
-                request_detail(state, store);
-                return None;
-            }
-            load_meta_detail(state, store, state.detail_meta_idx);
-            state.go_to_resume_episode();
-            state.loading = false;
-            request_cast(state, feeds);
-            request_trailer(state, store);
+            request_detail(state, store);
             None
         }
         AppAction::LoadStreamsForDetail => {
@@ -1406,7 +1432,7 @@ fn handle_action(
                 let new_state = !store.addons[row_idx].enabled;
                 store.addons[row_idx].enabled = new_state;
                 let _ = addons::save_addons(store, addons::ADDONS_PATH);
-                fetch_manifests(feeds, store);
+                fetch_manifests(feeds, store, false);
                 reload_catalogs(fd, state, feeds, store);
                 state.status_line = if new_state { String::from("Add-on enabled") } else { String::from("Add-on disabled") };
                 log_bytes(fd, format!("[nuvio-rs] addon toggled enabled={}", new_state).as_bytes());
@@ -1422,7 +1448,7 @@ fn handle_action(
                 if removed {
                     let _ = addons::save_addons(store, addons::ADDONS_PATH);
                     // Waiting manifests are numbered by position, which just changed.
-                    fetch_manifests(feeds, store);
+                    fetch_manifests(feeds, store, false);
                     reload_catalogs(fd, state, feeds, store);
                     state.status_line = String::from("Add-on removed");
                     log_bytes(fd, b"[nuvio-rs] addon removed");
@@ -1434,7 +1460,7 @@ fn handle_action(
             match addons::install_from_manifest(store, &url, addons::DEFAULT_TIMEOUT_SEC, addons::DEFAULT_MAX_BYTES) {
                 Some(_) => {
                     let _ = addons::save_addons(store, addons::ADDONS_PATH);
-                    fetch_manifests(feeds, store);
+                    fetch_manifests(feeds, store, false);
                     reload_catalogs(fd, state, feeds, store);
                     state.addon_input_mode = false;
                     state.addon_url_input.clear();
@@ -1449,12 +1475,7 @@ fn handle_action(
             None
         }
         AppAction::RefreshAddons => {
-            for a in store.addons.iter_mut() {
-                if a.enabled {
-                    a.manifest = None;
-                }
-            }
-            fetch_manifests(feeds, store);
+            fetch_manifests(feeds, store, true);
             sync_addon_rows(state, store);
             start_sync(state, acc);
             state.toast = String::from("Refreshing add-ons");
@@ -1536,6 +1557,16 @@ fn unix_now() -> i64 {
         fn time(t: *mut i64) -> i64;
     }
     unsafe { time(core::ptr::null_mut()) }
+}
+
+/// The time zone (with summer time) in minutes and the 24-hour clock, as set on the PS5.
+fn wall_clock() -> Option<(i64, bool)> {
+    let get = |id: c_int| {
+        let mut v: c_int = 0;
+        (unsafe { ps5_io::sceSystemServiceParamGetInt(id, &mut v) } == 0).then_some(v as i64)
+    };
+    let zone = get(4).filter(|z| (-840..=840).contains(z))?;
+    Some((zone + if get(5).unwrap_or(0) == 1 { 60 } else { 0 }, get(3).unwrap_or(1) == 1))
 }
 
 /// Applies the answer of a sign-in check. Returns true when the screen changed.
@@ -1862,6 +1893,8 @@ impl Hold {
 const PLAYER_SEEKING: c_int = 2;
 const PLAYER_STALLED: c_int = 4;
 const OSD_MS: i64 = 5000;
+/// Waiting for data this long: Circle leaves the video at once.
+const STUCK_MS: i64 = 2500;
 /// A still screen is drawn again this often. The system expects to hear from the
 /// graphics side of an app all the time, also when nothing moves.
 const STILL_MS: i64 = 500;
@@ -1965,9 +1998,17 @@ unsafe fn open_pad(user_id: i32) -> c_int {
     if user_id >= 0 { ps5_io::scePadOpen(user_id, 0, 0, core::ptr::null()) } else { -1 }
 }
 
-/// The controller, or the test script in its place.
+/// The controller, or the test script in its place until a real button is pressed.
 unsafe fn read_pad(pad: c_int, pd: &mut ps5_io::PadData) -> bool {
-    if robot::active() {
+    let real = pad >= 0 && ps5_io::scePadReadState(pad, pd) == 0;
+    if robot::active() && !robot::taken() {
+        // The top bits are the console's own (its menu is open).
+        if real && pd.buttons & 0x1F_FFFF != 0 {
+            robot::take();
+            perf_log("a controller took over");
+            return true;
+        }
+        *pd = ps5_io::PadData::default();
         if let Some(mark) = robot::pad(nuvio_now_ms(), pd) {
             if mark.starts_with("shot") {
                 SHOT = mark;
@@ -1977,7 +2018,7 @@ unsafe fn read_pad(pad: c_int, pd: &mut ps5_io::PadData) -> bool {
         }
         return true;
     }
-    pad >= 0 && ps5_io::scePadReadState(pad, pd) == 0
+    real
 }
 
 /// New button presses since the last call.
@@ -2166,7 +2207,9 @@ unsafe fn run_playback_loop(
     }
     let fill_t0 = nuvio_now_ms();
     let mut paused = false;
-    let mut osd_until = 0i64;
+    let mut bar = app::PlayerBar::default();
+    let wall = wall_clock();
+    log_bytes(fd, format!("[nuvio-rs] clock: {:?} now {}", wall, wall.map_or_else(String::new, |(z, h)| app::clock(unix_now(), z, h))).as_bytes());
     let mut hud_buf = [0u8; 256];
     let mut hud = String::new();
     let mut hud_at = 0i64;
@@ -2232,7 +2275,7 @@ unsafe fn run_playback_loop(
             if !filling && nuvio_player_frame_ready() != 0 {
                 loading = false;
                 robot::picture_shown();
-                osd_until = now + OSD_MS;
+                bar.show(now + OSD_MS);
                 dirty = true;
                 log_bytes(fd, format!("[nuvio-rs] first picture after {} ms", now - t0).as_bytes());
             } else if nuvio_player_ended() != 0 {
@@ -2349,7 +2392,7 @@ unsafe fn run_playback_loop(
         }
         let pressed = if skipped { 0 } else { pressed };
         if pressed != 0 {
-            osd_until = now + OSD_MS;
+            bar.show(now + OSD_MS);
             dirty = true;
         }
         if track_menu {
@@ -2434,7 +2477,11 @@ unsafe fn run_playback_loop(
         } else {
             if pressed & ps5_io::BTN_CIRCLE != 0 {
                 if scrub.take().is_none() {
-                    break;
+                    // First the controls go away, then the player. A stuck video is left at once.
+                    if !osd_was_on || wait_since != 0 && now - wait_since > STUCK_MS {
+                        break;
+                    }
+                    bar.hide();
                 }
             }
             let mut commit = false;
@@ -2507,7 +2554,7 @@ unsafe fn run_playback_loop(
                 log_bytes(fd, format!("[nuvio-rs] picture back after {} ms", now - wait_since).as_bytes());
             }
             wait_since = 0;
-            osd_until = osd_until.max(now + 1500);
+            bar.linger(now + 1500);
             dirty = true;
         }
         let spinner = if waiting && now - wait_since > 250 { Some(now as u32) } else { None };
@@ -2519,8 +2566,12 @@ unsafe fn run_playback_loop(
         if now - hud_at > 1000 {
             hud_at = now;
             nuvio_player_get_hud(hud_buf.as_mut_ptr() as *mut c_char, hud_buf.len() as c_int);
+            let first = hud.is_empty();
             hud.clear();
             hud.push_str(cstr_to_str(hud_buf.as_ptr() as *const c_char));
+            if first {
+                log_bytes(fd, format!("[nuvio-rs] picture: {}", hud).as_bytes());
+            }
         }
         if now - sub_at > 60 {
             sub_at = now;
@@ -2542,7 +2593,7 @@ unsafe fn run_playback_loop(
             }
         }
 
-        let osd_on = now < osd_until || paused || scrub.is_some() || waiting && now - wait_since > 250;
+        let osd_on = bar.on(now, paused) || scrub.is_some() || waiting && now - wait_since > 250;
         let shown_pos = scrub.unwrap_or(pos_ms);
         if osd_on && shown_pos / 1000 != shown_sec {
             shown_sec = shown_pos / 1000;
@@ -2585,7 +2636,10 @@ unsafe fn run_playback_loop(
                     Some(o) if sub_sel >= extras::OUTSIDE => join_dot(app::language_name(&o.lang), &fit_owned(&o.title, 40)),
                     _ => name_of(sub_sel).map_or_else(|| String::from("Off"), |t| subtitle_track_name(t)),
                 };
-                let dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
+                let mut dur_text = if dur_ms > 0 { fmt_time((dur_ms / 1000) as u32) } else { String::from("--:--") };
+                if let Some((zone, day24)) = wall.filter(|_| dur_ms > 0) {
+                    dur_text.push_str(&format!("   ·   Ends at {}", app::clock(unix_now() + (dur_ms - shown_pos).max(0) / 1000, zone, day24)));
+                }
                 gfx::render_player_overlay(osd_fb, &PlayerOsd {
                     title,
                     subtitle: subtitle_label,
@@ -2600,6 +2654,7 @@ unsafe fn run_playback_loop(
                     audio_label: audio_label.as_str(),
                     sub_label: sub_label.as_str(),
                     spinner,
+                    stuck: waiting && now - wait_since > STUCK_MS,
                     scrubbing: scrub.is_some(),
                 });
                 if let Some(s) = skip_part.filter(|_| skip_shown) {
@@ -2729,15 +2784,18 @@ fn run_interactive_ui(
                         let action = state.start_streams();
                         let _ = handle_action(fd, state, store, dcfg, acc, feeds, action);
                     }
-                    // Puts the focus on the biggest source, or the one after it.
+                    // Puts the focus on the biggest source, or the one after it. `big:0:USENET:playWEB` only looks at some.
                     "big" => {
                         waiting = state.sources_loading() && robot::waited(nuvio_now_ms()) < 45_000;
                         if !waiting {
                             let list = state.filtered_stream_indices();
                             let mut order: Vec<usize> = (0..list.len()).collect();
+                            let mut words = arg.split(':');
+                            let nth = words.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
                             order.retain(|&i| state.streams[list[i]].ready >= 0);
+                            order.retain(|&i| words.clone().all(|w| state.streams[list[i]].name.contains(w) || state.streams[list[i]].title.contains(w)));
                             order.sort_by_key(|&i| core::cmp::Reverse(state.streams[list[i]].size_mb));
-                            let pick = arg.parse::<usize>().unwrap_or(0) + robot::failed();
+                            let pick = nth + robot::failed();
                             for &i in order.iter().skip(pick).take(if pick == 0 { 6 } else { 1 }) {
                                 let s = &state.streams[list[i]];
                                 log_bytes(fd, format!("[robot] source: {} {} {} ready={} {}", s.name, s.size_label, s.badge, s.ready, fit_owned(&s.title.replace('\n', " "), 90)).as_bytes());
@@ -2817,6 +2875,8 @@ fn run_interactive_ui(
                         Some(NavKey::Left)
                     } else if (held & ps5_io::BTN_RIGHT) != 0 || stick_right {
                         Some(NavKey::Right)
+                    } else if (held & ps5_io::BTN_SQUARE) != 0 && state.typing() {
+                        Some(NavKey::TracksShortcut) // keeps deleting
                     } else {
                         None
                     };
@@ -2848,6 +2908,10 @@ fn run_interactive_ui(
                         Some(NavKey::SearchShortcut)
                     } else if (pressed & ps5_io::BTN_SQUARE) != 0 {
                         Some(NavKey::TracksShortcut)
+                    } else if (pressed & ps5_io::BTN_L2) != 0 {
+                        Some(NavKey::Shift)
+                    } else if (pressed & ps5_io::BTN_R2) != 0 {
+                        Some(NavKey::Submit)
                     } else {
                         None
                     };
@@ -2865,7 +2929,8 @@ fn run_interactive_ui(
                             }
                         }
                     } else {
-                        held_dir = None;
+                        // Square was just pressed: it repeats only when it is held.
+                        held_dir = nav_key.filter(|k| *k == NavKey::TracksShortcut && state.typing());
                         hold_ticks = 0;
                     }
 
@@ -2893,6 +2958,10 @@ fn run_interactive_ui(
                             }
                             dirty = true;
                             let mut next = Some(action);
+                            let mut tries = 0;
+                            // The source used last starts without showing the list.
+                            let mut quiet = false;
+                            let mut carry: Option<gfx::LoadingScreen> = None;
                             while let Some(action) = next.take() {
                                 let mut screen = None;
                                 let mut source = String::new();
@@ -2916,8 +2985,13 @@ fn run_interactive_ui(
                                         state.files.playing = Some(key);
                                     }
                                 }
-                                if let AppAction::PlayStream(i) = &action {
+                                let find_last = action == AppAction::LoadStreamsForDetail && state.auto_source;
+                                if find_last {
+                                    quiet = true;
                                     screen = Some(gfx::LoadingScreen::new(state.current_detail_meta()));
+                                }
+                                if let AppAction::PlayStream(i) = &action {
+                                    screen = Some(carry.take().unwrap_or_else(|| gfx::LoadingScreen::new(state.current_detail_meta())));
                                     if let Some(s) = state.streams.get(*i) {
                                         source = s.name.clone();
                                         listed_mb = s.size_mb;
@@ -2925,11 +2999,8 @@ fn run_interactive_ui(
                                     }
                                 }
                                 // Sources load in the background, unless the episode list is missing.
-                                let opened = action == AppAction::LoadDetailMeta;
-                                let known = (opened && !state.start_over)
-                                    || action == AppAction::LoadStreamsForDetail
-                                        && state.current_detail_meta().map_or(true, |m| m.media_type != MediaType::Series || !m.episodes.is_empty());
-                                let (playback, back) = if is_slow(&action) && !known {
+                                let known = action == AppAction::LoadDetailMeta || action == AppAction::LoadStreamsForDetail && !state.needs_detail();
+                                let (playback, mut back) = if is_slow(&action) && !known {
                                     run_waiting(
                                         fd,
                                         pad_handle,
@@ -2944,8 +3015,36 @@ fn run_interactive_ui(
                                 } else {
                                     (handle_action(fd, state, store, dcfg, acc, feeds, action), false)
                                 };
-                                if opened && !back && state.start_over {
-                                    next = Some(state.start_streams());
+                                if let (true, Some(mut sc)) = (find_last && !back, screen.as_mut()) {
+                                    let t0 = nuvio_now_ms();
+                                    let mut found = false;
+                                    while state.auto_source && nuvio_now_ms() - t0 < 30_000 {
+                                        found = state.auto_source_ready();
+                                        if found {
+                                            break;
+                                        }
+                                        if pad_pressed(pad_handle, &mut prev_btns).0 & ps5_io::BTN_CIRCLE != 0 {
+                                            back = true;
+                                            break;
+                                        }
+                                        pump_background(fd, state, feeds, store, acc);
+                                        images.pump();
+                                        sc.draw(&mut linear_fb, &mut images, nuvio_now_ms() as u32, "Preparing stream.", None);
+                                        present(&linear_fb);
+                                        ps5_io::usleep(12_000);
+                                    }
+                                    state.auto_source = false;
+                                    if !back {
+                                        log_bytes(fd, if found { b"[nuvio-rs] starting the source used last" as &[u8] } else { b"[nuvio-rs] the source used last is not there" });
+                                        next = if found { state.filtered_stream_indices().get(state.stream_idx).map(|&i| AppAction::PlayStream(i)) } else { None };
+                                        quiet = next.is_some();
+                                        carry = screen.take().filter(|_| quiet);
+                                        continue;
+                                    }
+                                }
+                                if back && quiet {
+                                    quiet = false;
+                                    next = Some(state.handle_key(NavKey::Back));
                                     continue;
                                 }
                                 let (url, payload, mut screen) = match (playback, screen) {
@@ -2977,7 +3076,7 @@ fn run_interactive_ui(
                                     hdr: state.settings_hdr,
                                     hdr_peak: app::HDR_PEAKS[state.hdr_peak % app::HDR_PEAKS.len()],
                                     sub_lang: state.settings_sub_lang,
-                                    resume_ms: if robot::active() { 0 } else { file_from.unwrap_or_else(|| state.resume_ms()) },
+                                    resume_ms: if robot::active() && !state.from_card { 0 } else { file_from.unwrap_or_else(|| state.resume_ms()) },
                                     listed_mb,
                                     runtime_sec: if is_trailer { trailer::seconds() } else if file_from.is_some() { 0 } else { state.current_detail_meta().map_or(0, |m| runtime_secs(&m.runtime)) },
                                     keep: kept,
@@ -3027,6 +3126,12 @@ fn run_interactive_ui(
                                     // Nothing was shown: put the focus on the next source.
                                     if r.pos_ms == 0 && file_from.is_none() && state.stream_idx + 1 < state.filtered_stream_indices().len() {
                                         state.stream_idx += 1;
+                                        tries += 1;
+                                        if state.settings_next_source && tries < 3 && !robot::leads() {
+                                            next = state.filtered_stream_indices().get(state.stream_idx).map(|&i| AppAction::PlayStream(i));
+                                            log_bytes(fd, format!("[nuvio-rs] did not start ({}), trying the next source", r.error).as_bytes());
+                                            state.toast.clear();
+                                        }
                                     }
                                 }
                                 state.status_line = r.status;
@@ -3034,7 +3139,7 @@ fn run_interactive_ui(
                                 prev_btns = u32::MAX;
                                 held_dir = None;
                                 hold_ticks = 0;
-                                if r.ended && file_from.is_none() && state.settings_autoplay && state.advance_episode() {
+                                if r.ended && file_from.is_none() && !robot::leads() && state.settings_autoplay && state.advance_episode() {
                                     let load = state.start_streams();
                                     let _ = handle_action(fd, state, store, dcfg, acc, feeds, load);
                                     // Go on as soon as the same source has the next episode.
@@ -3066,6 +3171,11 @@ fn run_interactive_ui(
                                         .find(|&i| state.streams[i].name == source)
                                         .or_else(|| list.first().copied())
                                         .map(AppAction::PlayStream);
+                                }
+                                // The list was never seen, so it is not where to go back to.
+                                if quiet && next.is_none() && r.error.is_empty() {
+                                    quiet = false;
+                                    next = Some(state.handle_key(NavKey::Back));
                                 }
                             }
                             if state.progress_dirty {
@@ -3106,6 +3216,13 @@ fn run_interactive_ui(
             }
             dirty |= pump_background(fd, state, feeds, store, acc);
             dirty |= state.update_tick(nuvio_now_ms());
+            if matches!(state.update_stage, app::UpdateStage::Working(_)) && nuvio_now_ms() - state.update_asked > 700 {
+                state.update_asked = nuvio_now_ms();
+                bg::submit(Slot::Update, 0, 1, false, Box::new(|| match net::get(net::STREAMBUF_PORT, "/update", &[], 5, 4096) {
+                    Some(r) if r.ok() => Got::Bytes(r.body),
+                    _ => Got::Failed,
+                }));
+            }
             if let Some(step) = feeds.debrid_step.take() {
                 if state.debrid_auth.is_some() {
                     dirty |= debrid_answer(fd, state, dcfg, step);
@@ -3276,7 +3393,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         log_bytes(
             fd,
             format!(
-                "[nuvio-rs] v0.14.6 booted (metas={} addons={} theme={})",
+                "[nuvio-rs] v0.14.8 booted (metas={} addons={} theme={})",
                 state.metas.len(),
                 store.addons.len(),
                 state.theme.label()
@@ -3311,7 +3428,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
         }
         let workers = bg::start();
         log_bytes(fd, format!("[nuvio-rs] background workers: {}", workers).as_bytes());
-        fetch_manifests(&mut feeds, &store);
+        fetch_manifests(&mut feeds, &store, false);
         reload_catalogs(fd, &mut state, &mut feeds, &store);
         start_sync(&mut state, &acc);
         if state.update_due(unix_now()) {
@@ -3363,7 +3480,7 @@ pub extern "C" fn main(_argc: c_int, _argv: *const *const c_char) -> c_int {
             log_bytes(
                 fd,
                 format!(
-                    "[nuvio-rs] headless v0.14.6 rendered {}/{} screens ok (metas={} streams={})",
+                    "[nuvio-rs] headless v0.14.8 rendered {}/{} screens ok (metas={} streams={})",
                     8,
                     8,
                     state.metas.len(),

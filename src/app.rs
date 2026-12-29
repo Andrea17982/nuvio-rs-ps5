@@ -127,6 +127,8 @@ pub enum NavKey {
     NextPage,       // R1
     SearchShortcut, // Triangle
     TracksShortcut, // Square
+    Shift,          // L2, only on a keyboard
+    Submit,         // R2, only on a keyboard
 }
 
 /// ContinueWatchingOptionsDialog.
@@ -201,6 +203,7 @@ pub enum AppAction {
     AccountSignOut,
     AccountPickProfile(usize),
     AccountPin,
+    UpdateStart,
 }
 
 /// One catalog's answer on the search results screen.
@@ -210,6 +213,17 @@ pub struct SearchRow {
     pub addon: String,
     pub indices: Vec<usize>,
     pub col: usize,
+}
+
+/// How far the update from inside the app is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStage {
+    Idle,
+    /// Percent of the download; 100 while it is checked.
+    Working(u8),
+    /// Installed as soon as the app is closed.
+    Ready,
+    Failed(&'static str),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -284,6 +298,8 @@ pub enum SettingId {
     Sort,
     AutoplayNext,
     SkipIntro,
+    NextSource,
+    StartLast,
     Share,
     PreferDv,
     Hdr,
@@ -457,19 +473,33 @@ pub const KB_START: usize = 10;
 pub const SEARCH_KB: &[&str] = &[
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
     "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P",
-    "A", "S", "D", "F", "G", "H", "J", "K", "L", "DEL",
-    "Z", "X", "C", "V", "B", "N", "M", "-", ".", ":",
-    "SPC", "CLR", "'", "&", "!", "?", ",", "_", "@", "GO",
+    "A", "S", "D", "F", "G", "H", "J", "K", "L", "'",
+    "Z", "X", "C", "V", "B", "N", "M", "-", "&", ":",
+    ".", ",", "!", "?", "_", "@", "#", "/", "+", "*",
+    "CLR", "CLR", "SPC", "SPC", "SPC", "SPC", "DEL", "DEL", "GO", "GO",
 ];
 
 pub const URL_KB: &[&str] = &[
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
     "q", "w", "e", "r", "t", "y", "u", "i", "o", "p",
-    "a", "s", "d", "f", "g", "h", "j", "k", "l", "DEL",
+    "a", "s", "d", "f", "g", "h", "j", "k", "l", "!",
     "z", "x", "c", "v", "b", "n", "m", ".", "-", "_",
     ":", "/", "?", "=", "&", "%", "+", "@", "~", "#",
-    "SHIFT", "CLR", "GO",
+    "SHIFT", "SHIFT", "CLR", "CLR", "DEL", "DEL", "DEL", "GO", "GO", "GO",
 ];
+
+/// First and last place of a key. A wide key is in the list once per column.
+pub fn kb_span(keys: &[&str], idx: usize) -> (usize, usize) {
+    let row = idx / KB_COLS * KB_COLS;
+    let (mut a, mut b) = (idx, idx);
+    while a > row && keys[a - 1] == keys[idx] {
+        a -= 1;
+    }
+    while b + 1 < (row + KB_COLS).min(keys.len()) && keys[b + 1] == keys[idx] {
+        b += 1;
+    }
+    (a, b)
+}
 
 /// One row down, clamped to the last key when the last row is shorter.
 fn kb_down(idx: usize, len: usize) -> usize {
@@ -501,9 +531,53 @@ pub const SETTINGS_CATEGORIES: &[&str] = &[
     "About",
 ];
 
-pub const VERSION: &str = "0.14.6";
+pub const VERSION: &str = "0.14.8";
+pub const SYNC_NOTICE: &str = "Changes now sync to your Nuvio account. Turn it off in Settings.";
 /// How often GitHub is asked for the newest version, in seconds.
 pub const UPDATE_EVERY: i64 = 24 * 3600;
+
+/// Unix seconds as the time on the wall.
+pub fn clock(utc: i64, zone_min: i64, day24: bool) -> String {
+    let m = (utc.div_euclid(60) + zone_min).rem_euclid(1440);
+    let (h, m) = (m / 60, m % 60);
+    if day24 {
+        format!("{:02}:{:02}", h, m)
+    } else {
+        format!("{}:{:02} {}", (h + 11) % 12 + 1, m, if h < 12 { "AM" } else { "PM" })
+    }
+}
+
+/// When the controls of the player are on screen.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlayerBar {
+    until: i64,
+    hidden: bool,
+}
+
+impl PlayerBar {
+    /// Any button brings them back.
+    pub fn show(&mut self, until: i64) {
+        self.until = self.until.max(until);
+        self.hidden = false;
+    }
+
+    /// Circle: away at once, also while paused.
+    pub fn hide(&mut self) {
+        self.until = 0;
+        self.hidden = true;
+    }
+
+    /// After a wait they stay a little longer, unless they were sent away.
+    pub fn linger(&mut self, until: i64) {
+        if !self.hidden {
+            self.until = self.until.max(until);
+        }
+    }
+
+    pub fn on(&self, now: i64, paused: bool) -> bool {
+        now < self.until || paused && !self.hidden
+    }
+}
 
 /// "v0.14.6" or "0.14.6" as numbers. Anything else is not a version.
 pub fn version_of(text: &str) -> Option<[u32; 3]> {
@@ -541,6 +615,10 @@ pub struct AppState {
     pub update_tick_at: i64,
     pub update_focus: usize,
     pub update_info: bool,
+    pub update_stage: UpdateStage,
+    update_action: AppAction,
+    /// When the helper was asked last.
+    pub update_asked: i64,
 
     // Catalog data (seed + addon metas)
     pub metas: Vec<MetaItem>,
@@ -615,6 +693,8 @@ pub struct AppState {
     pub library_filter: Option<usize>,
     pub outbox: Outbox,
     pub share: bool,
+    /// Say once that changes go to the account now.
+    pub share_notice: bool,
     /// The library or the outbox has to be saved.
     pub share_dirty: bool,
     pub streams: Vec<StreamEntry>,
@@ -650,6 +730,14 @@ pub struct AppState {
     pub sub_color_idx: usize,
     pub settings_autoplay: bool,
     pub settings_skip: bool,
+    /// A source that does not start: go on with the next one.
+    pub settings_next_source: bool,
+    /// Play goes on with the source used last instead of waiting for a choice.
+    pub settings_start_last: bool,
+    /// That source is being waited for; any button on the list ends it.
+    pub auto_source: bool,
+    /// Opened from a Continue Watching card: straight to the sources, without the page.
+    pub from_card: bool,
     pub settings_prefer_dv: bool,
     pub settings_hdr: bool,
     /// Index in `HDR_PEAKS`.
@@ -747,6 +835,9 @@ impl AppState {
             update_tick_at: 0,
             update_focus: 0,
             update_info: false,
+            update_stage: UpdateStage::Idle,
+            update_action: AppAction::None,
+            update_asked: 0,
             metas,
             home_rows: rows,
             home_row: 0,
@@ -797,7 +888,8 @@ impl AppState {
             library_idx: 0,
             library_filter: None,
             outbox: Outbox::default(),
-            share: false,
+            share: true,
+            share_notice: false,
             share_dirty: false,
             streams: Vec::new(),
             stream_idx: 0,
@@ -823,6 +915,10 @@ impl AppState {
             sub_color_idx: 0,
             settings_autoplay: false,
             settings_skip: true,
+            settings_next_source: true,
+            settings_start_last: false,
+            auto_source: false,
+            from_card: false,
             settings_prefer_dv: false,
             settings_hdr: true,
             hdr_peak: 0,
@@ -970,6 +1066,7 @@ impl AppState {
         }
         let idx = idx.min(self.metas.len() - 1);
         self.start_over = false;
+        self.from_card = false;
         self.trailer_open = false;
         self.detail_meta_idx = idx;
         self.previous_screen = match self.screen {
@@ -1010,6 +1107,8 @@ impl AppState {
         self.screen = Screen::Streams;
         self.sidebar_focused = false;
         self.streams.clear();
+        self.stream_pinned.clear();
+        self.auto_source = false;
         self.stream_idx = 0;
         self.stream_filter_idx = 0;
         self.loading = true;
@@ -1018,6 +1117,29 @@ impl AppState {
             self.metas.get(self.detail_meta_idx).map(|m| m.name.as_str()).unwrap_or("title")
         );
         AppAction::LoadStreamsForDetail
+    }
+
+    /// From a Continue Watching card (createContinueWatchingRoute). The source used last
+    /// starts behind the loading picture; without one the list opens.
+    fn go_on(&mut self, idx: usize, start_over: bool) -> AppAction {
+        self.select_detail(idx);
+        self.from_card = true;
+        self.start_over = start_over;
+        let action = self.start_streams();
+        self.auto_source = self.has_last_source();
+        action
+    }
+
+    /// The sources cannot be asked for before the add-on has told more about the title.
+    pub fn needs_detail(&self) -> bool {
+        self.current_detail_meta().map_or(false, |m| match m.media_type {
+            MediaType::Series => m.episodes.is_empty(),
+            _ => self.from_card && m.imdb.is_empty() && !m.id.starts_with("tt"),
+        })
+    }
+
+    fn has_last_source(&self) -> bool {
+        self.current_detail_meta().map_or(false, |m| self.choices.find(&m.id).is_some())
     }
 
     /// Shows a complete list at once (previews and tests).
@@ -1101,6 +1223,27 @@ impl AppState {
         self.current_detail_meta().and_then(|m| self.choices.find(&m.id)).map_or(false, |c| c.is(s))
     }
 
+    /// True once, when the source used last is there: the list then has the focus on it.
+    pub fn auto_source_ready(&mut self) -> bool {
+        if !self.auto_source || self.screen != Screen::Streams {
+            return false;
+        }
+        if self.stream_pinned.is_empty() {
+            // Everything answered without it: the choice is the user's.
+            self.auto_source = self.loading || self.sources_loading();
+            return false;
+        }
+        self.auto_source = false;
+        let list = self.filtered_stream_indices();
+        match list.iter().position(|&i| self.streams[i].url == self.stream_pinned) {
+            Some(at) => {
+                self.stream_idx = at;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn sources_loading(&self) -> bool {
         self.source_chips.iter().any(|c| c.status == ChipStatus::Loading)
     }
@@ -1133,8 +1276,20 @@ impl AppState {
         }
     }
 
-    /// Moves to the next episode (or the next season). False at the end.
+    /// Moves to the next episode if it is out. False at the end.
     pub fn advance_episode(&mut self) -> bool {
+        let keep = (self.detail_season, self.detail_episode_idx);
+        let moved = self.step_episode();
+        let out = self.current_episode().and_then(|e| crate::progress::day_ms(&e.released)).map_or(true, |t| self.now <= 0 || t <= self.now * 1000);
+        if moved && !out {
+            (self.detail_season, self.detail_episode_idx) = keep;
+        }
+        moved && out
+    }
+
+    /// The next episode, also when it has yet to air. A new season with a date
+    /// only counts once that is less than a week away, as in `progress::next_after`.
+    fn step_episode(&mut self) -> bool {
         let item = match self.metas.get(self.detail_meta_idx) {
             Some(m) if m.media_type == MediaType::Series => m,
             _ => return false,
@@ -1145,6 +1300,10 @@ impl AppState {
         }
         match item.seasons().into_iter().filter(|&n| n > self.detail_season).min() {
             Some(n) if self.detail_season > 0 => {
+                let first = item.episodes_in_season(n).first().and_then(|&i| crate::progress::day_ms(&item.episodes[i].released));
+                if self.now > 0 && first.map_or(false, |t| t > self.now * 1000 + 7 * crate::progress::DAY_MS) {
+                    return false;
+                }
                 self.detail_season = n;
                 self.detail_episode_idx = 0;
                 true
@@ -1290,9 +1449,13 @@ impl AppState {
         self.progress.find(id)
     }
 
+    fn watched_as<'a>(&self, m: &'a MetaItem) -> &'a str {
+        m.stored_id(|id| self.progress.find(id).is_some())
+    }
+
     /// Opens a series on the episode that was being watched.
     pub fn go_to_resume_episode(&mut self) {
-        let (s, e) = match self.current_detail_meta().and_then(|m| self.watch_entry(&m.id)) {
+        let (s, e) = match self.current_detail_meta().and_then(|m| self.watch_entry(self.watched_as(m))) {
             Some(w) if w.series => (w.season, w.episode),
             _ => return,
         };
@@ -1312,7 +1475,7 @@ impl AppState {
             return 0;
         }
         let (s, e) = self.current_episode().map_or((0, 0), |e| (e.season, e.episode));
-        self.current_detail_meta().map_or(0, |m| self.progress.resume_ms(&m.id, s, e))
+        self.current_detail_meta().map_or(0, |m| self.progress.resume_ms(self.watched_as(m), s, e))
     }
 
     /// The Continue Watching card with the focus.
@@ -1369,9 +1532,7 @@ impl AppState {
                 match options[focus] {
                     CwOption::Details | CwOption::StartOver => {
                         if let Some(i) = self.metas.iter().position(|m| m.id == id) {
-                            let action = self.select_detail(i);
-                            self.start_over = options[focus] == CwOption::StartOver;
-                            return action;
+                            return if options[focus] == CwOption::StartOver { self.go_on(i, true) } else { self.select_detail(i) };
                         }
                     }
                     CwOption::MarkWatched => {
@@ -1396,7 +1557,7 @@ impl AppState {
     // -- library and sharing ------------------------------------------------
 
     pub fn in_library(&self) -> bool {
-        self.current_detail_meta().map_or(false, |m| self.library.has(&m.id))
+        self.current_detail_meta().map_or(false, |m| self.library.has(m.stored_id(|id| self.library.has(id))))
     }
 
     fn toggle_library(&mut self) {
@@ -1405,8 +1566,8 @@ impl AppState {
             None => return,
         };
         let op = |what, item| Op { what, item, ..Op::default() };
-        if self.library.has(&m.id) {
-            if let Some(item) = self.library.remove(&m.id, self.share) {
+        if self.in_library() {
+            if let Some(item) = self.library.remove(m.stored_id(|id| self.library.has(id)), self.share) {
                 if self.share {
                     self.outbox.push(op(What::Unsave, item));
                 }
@@ -1448,6 +1609,17 @@ impl AppState {
         }
         for e in self.progress.entries.iter().rev().filter(|e| !e.remote && !e.pending && e.dur_ms > 0).cloned().collect::<Vec<_>>() {
             self.outbox.push(Self::entry_op(&e, What::Progress));
+        }
+    }
+
+    /// Titles saved here that the account does not know yet. Old positions are not
+    /// sent: the account may have newer ones.
+    pub fn queue_saved(&mut self) {
+        for item in self.library.items.iter().rev().filter(|i| i.local).cloned().collect::<Vec<_>>() {
+            if !self.outbox.ops.iter().any(|o| o.what == What::Save && o.item.id == item.id) {
+                self.outbox.push(Op { what: What::Save, item, ..Op::default() });
+                self.share_dirty = true;
+            }
         }
     }
 
@@ -1563,7 +1735,7 @@ impl AppState {
     /// The people of the title on screen, with photos once they are here.
     pub fn cast_list(&self) -> Vec<Person> {
         match self.current_detail_meta() {
-            Some(m) if m.id == self.cast_id && !self.cast.is_empty() => self.cast.clone(),
+            Some(m) if m.lookup_id() == self.cast_id && !self.cast.is_empty() => self.cast.clone(),
             Some(m) => m.cast.iter().map(|n| Person { name: n.clone(), ..Person::default() }).collect(),
             None => Vec::new(),
         }
@@ -1576,8 +1748,8 @@ impl AppState {
         };
         let ep = self.current_episode();
         TitleRef {
-            id: m.id.clone(),
-            video: ep.map_or_else(|| m.id.clone(), |e| if e.id.is_empty() { format!("{}:{}:{}", m.id, e.season, e.episode) } else { e.id.clone() }),
+            id: String::from(m.lookup_id()),
+            video: ep.map_or_else(|| String::from(m.lookup_id()), |e| if e.id.is_empty() { format!("{}:{}:{}", m.lookup_id(), e.season, e.episode) } else { e.id.clone() }),
             series: m.media_type == MediaType::Series,
             season: ep.map_or(0, |e| e.season),
             episode: ep.map_or(0, |e| e.episode),
@@ -1603,7 +1775,7 @@ impl AppState {
         let series = m.media_type == MediaType::Series;
         let ep = self.current_episode();
         let entry = Entry {
-            id: m.id.clone(),
+            id: String::from(self.watched_as(m)),
             series,
             name: m.name.clone(),
             poster: m.poster.clone(),
@@ -1619,8 +1791,8 @@ impl AppState {
             ..Entry::default()
         };
         let keep = (self.detail_season, self.detail_episode_idx);
-        let next = if series && self.advance_episode() {
-            self.current_episode().map(|e| (e.season, e.episode, e.title.clone()))
+        let next = if series && self.step_episode() {
+            self.current_episode().map(|e| (e.season, e.episode, e.title.clone(), e.released.clone()))
         } else {
             None
         };
@@ -1921,8 +2093,11 @@ impl AppState {
     /// Up from the first row reaches the banner; Square closes it from anywhere on Home.
     fn handle_update_banner(&mut self, key: NavKey) -> bool {
         if self.update_info {
-            if matches!(key, NavKey::Back | NavKey::Select) {
-                self.update_info = false;
+            match (key, &self.update_stage) {
+                (NavKey::Select, UpdateStage::Ready) => self.update_action = AppAction::ExitApp,
+                (NavKey::Select, UpdateStage::Failed(_)) => self.update_begin(),
+                (NavKey::Back, _) => self.update_info = false,
+                _ => {}
             }
             return true;
         }
@@ -1937,7 +2112,12 @@ impl AppState {
             (_, NavKey::Left) => self.update_focus = 1,
             (_, NavKey::Right) => self.update_focus = 2,
             (_, NavKey::Down) => self.update_focus = 0,
-            (1, NavKey::Select) => self.update_info = true,
+            (1, NavKey::Select) => {
+                self.update_info = true;
+                if matches!(self.update_stage, UpdateStage::Idle | UpdateStage::Failed(_)) {
+                    self.update_begin();
+                }
+            }
             (_, NavKey::Select | NavKey::Back) => self.update_dismiss(),
             (_, NavKey::Up) => {}
             _ => {
@@ -1946,6 +2126,46 @@ impl AppState {
             }
         }
         true
+    }
+
+    fn update_begin(&mut self) {
+        self.update_stage = UpdateStage::Working(0);
+        self.update_action = AppAction::UpdateStart;
+    }
+
+    /// The button in the banner.
+    pub fn update_label(&self) -> &'static str {
+        match self.update_stage {
+            UpdateStage::Idle | UpdateStage::Failed(_) => "Update now",
+            UpdateStage::Working(_) => "Show progress",
+            UpdateStage::Ready => "Finish update",
+        }
+    }
+
+    /// The stream helper's answer about the update; `None` when it did not take it.
+    pub fn update_progress(&mut self, body: Option<&[u8]>) {
+        let v = match body.and_then(|b| json::parse_bytes(b).ok()) {
+            Some(v) => v,
+            None => {
+                self.update_stage = UpdateStage::Failed("Nuvio's helper could not start the update.");
+                return;
+            }
+        };
+        let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        self.update_stage = match text("state") {
+            "download" => UpdateStage::Working((v.get("percent").and_then(Value::as_f64).unwrap_or(0.0) as i64).clamp(0, 99) as u8),
+            "check" | "unpack" => UpdateStage::Working(100),
+            "ready" | "install" | "done" => UpdateStage::Ready,
+            // Asked before the helper has begun.
+            "idle" if self.update_stage == UpdateStage::Working(0) => return,
+            _ => UpdateStage::Failed(match text("error") {
+                "place" => "Nuvio is not in its usual folder, so it cannot update itself.",
+                "unsigned" => "This version can only be installed by hand.",
+                "signature" => "The download is damaged or not genuine. Nothing was changed.",
+                "unpack" => "The update could not be unpacked. Is the drive full?",
+                _ => "The download did not finish. Press Cross to try again.",
+            }),
+        };
     }
 
     pub fn update_due(&self, now: i64) -> bool {
@@ -1986,6 +2206,9 @@ impl AppState {
     }
 
     pub fn handle_key(&mut self, key: NavKey) -> AppAction {
+        if matches!(key, NavKey::Shift | NavKey::Submit) && !self.typing() {
+            return AppAction::None;
+        }
         if self.debrid_dialog {
             return self.handle_debrid_dialog(key);
         }
@@ -1999,13 +2222,13 @@ impl AppState {
             return AppAction::None;
         }
         if self.handle_update_banner(key) {
-            return AppAction::None;
+            return core::mem::replace(&mut self.update_action, AppAction::None);
         }
         if self.screen == Screen::Account {
             return self.handle_account(key);
         }
         if self.screen != Screen::Detail && self.screen != Screen::Streams {
-            if key == NavKey::SearchShortcut {
+            if key == NavKey::SearchShortcut && !self.typing() {
                 self.focus_screen(Screen::Search);
                 return AppAction::None;
             }
@@ -2043,8 +2266,17 @@ impl AppState {
             Screen::Home => self.handle_home(key),
             Screen::Discover => self.handle_discover(key),
             Screen::Search => self.handle_search(key),
-            Screen::Detail => self.handle_detail(key),
-            Screen::Streams => self.handle_streams(key),
+            Screen::Detail => {
+                let action = self.handle_detail(key);
+                if action == AppAction::LoadStreamsForDetail && self.settings_start_last {
+                    self.auto_source = self.has_last_source();
+                }
+                action
+            }
+            Screen::Streams => {
+                self.auto_source = false;
+                self.handle_streams(key)
+            }
             Screen::Addons => self.handle_addons(key),
             Screen::UsenetSetup => self.handle_usenet(key),
             Screen::Files => self.handle_files(key),
@@ -2173,6 +2405,9 @@ impl AppState {
                     return AppAction::AccountPin;
                 }
             }
+            NavKey::TracksShortcut => {
+                self.pin.pop();
+            }
             NavKey::Back => {
                 if self.pin.pop().is_none() {
                     self.pin_open = false;
@@ -2238,6 +2473,7 @@ impl AppState {
     fn handle_home(&mut self, key: NavKey) -> AppAction {
         let row_len = self.home_row_len(self.home_row);
         match key {
+            NavKey::Shift | NavKey::Submit => {}
             NavKey::Left => {
                 if self.home_col == 0 {
                     self.open_sidebar(0);
@@ -2269,7 +2505,9 @@ impl AppState {
             NavKey::Select if self.home_rows.is_empty() => {}
             NavKey::Select => {
                 let idx = self.current_home_meta_idx();
-                return self.select_detail(idx);
+                // An episode that is not out yet only has its page.
+                let go_on = self.focused_watching().map_or(false, |e| e.can_mark(self.now * 1000));
+                return if go_on { self.go_on(idx, false) } else { self.select_detail(idx) };
             }
             NavKey::PrevPage | NavKey::NextPage => {
                 // Nuvio Modern home: L1/R1 jump rows like fast vertical paging.
@@ -2387,7 +2625,7 @@ impl AppState {
                 }
             }
             NavKey::Back => self.open_sidebar(1),
-            NavKey::PrevPage | NavKey::NextPage | NavKey::SearchShortcut | NavKey::TracksShortcut => {}
+            NavKey::PrevPage | NavKey::NextPage | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }
@@ -2461,7 +2699,7 @@ impl AppState {
                 let idx = row.indices[row.col];
                 return self.select_detail(idx);
             }
-            NavKey::SearchShortcut | NavKey::TracksShortcut => {}
+            NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }
@@ -2474,20 +2712,21 @@ impl AppState {
             return self.handle_recent(focus, key);
         }
         let cols = KB_COLS;
+        let (first, last) = kb_span(SEARCH_KB, self.search_kb_idx);
         match key {
-            NavKey::Right if self.search_kb_idx % cols == cols - 1 && self.shows_recent_searches() => {
+            NavKey::Right if last % cols == cols - 1 && self.shows_recent_searches() => {
                 self.recent_focus = Some(1);
             }
             NavKey::Left => {
-                if self.search_kb_idx % cols == 0 {
+                if first % cols == 0 {
                     self.open_sidebar(2);
                 } else {
-                    self.search_kb_idx -= 1;
+                    self.search_kb_idx = first - 1;
                 }
             }
             NavKey::Right => {
-                if self.search_kb_idx % cols != cols - 1 && self.search_kb_idx + 1 < SEARCH_KB.len() {
-                    self.search_kb_idx += 1;
+                if last % cols != cols - 1 {
+                    self.search_kb_idx = last + 1;
                 }
             }
             NavKey::Up => {
@@ -2527,7 +2766,19 @@ impl AppState {
                 }
             }
             NavKey::Back => self.open_sidebar(2),
-            NavKey::PrevPage | NavKey::SearchShortcut | NavKey::TracksShortcut => {}
+            // The buttons of the console's own keyboard.
+            NavKey::Submit => return self.submit_search(),
+            NavKey::SearchShortcut => {
+                if self.search_query.len() < 48 {
+                    self.search_query.push(' ');
+                }
+                self.filter_search();
+            }
+            NavKey::TracksShortcut => {
+                self.search_query.pop();
+                self.filter_search();
+            }
+            NavKey::PrevPage | NavKey::Shift => {}
         }
         AppAction::None
     }
@@ -2625,7 +2876,7 @@ impl AppState {
                     _ => return AppAction::PlayTrailer,
                 },
                 NavKey::Up => {}
-                NavKey::PrevPage | NavKey::NextPage | NavKey::TracksShortcut | NavKey::Back | NavKey::SearchShortcut => {}
+                NavKey::PrevPage | NavKey::NextPage | NavKey::TracksShortcut | NavKey::Back | NavKey::SearchShortcut | NavKey::Shift | NavKey::Submit => {}
             },
             DetailSection::Seasons => match key {
                 NavKey::Left => {
@@ -2725,8 +2976,16 @@ impl AppState {
     fn handle_streams(&mut self, key: NavKey) -> AppAction {
         if key == NavKey::Back {
             self.start_over = false;
+            self.auto_source = false;
             self.screen = Screen::Detail;
             self.sidebar_idx = 0;
+            if core::mem::take(&mut self.from_card) {
+                // A film goes back to Home, a show to its page, which was not loaded yet.
+                if self.current_detail_meta().map_or(false, |m| m.media_type == MediaType::Series) {
+                    return AppAction::LoadDetailMeta;
+                }
+                self.screen = Screen::Home;
+            }
             return AppAction::None;
         }
         if key == NavKey::PrevPage || key == NavKey::NextPage {
@@ -2766,7 +3025,7 @@ impl AppState {
                     self.stream_idx = 0;
                 }
             }
-            NavKey::Back | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Select | NavKey::PrevPage | NavKey::NextPage => {}
+            NavKey::Back | NavKey::SearchShortcut | NavKey::TracksShortcut | NavKey::Select | NavKey::PrevPage | NavKey::NextPage | NavKey::Shift | NavKey::Submit => {}
         }
         AppAction::None
     }
@@ -2777,6 +3036,7 @@ impl AppState {
         }
         let add_row = self.addons.len();
         match key {
+            NavKey::Shift | NavKey::Submit => {}
             NavKey::Up => {
                 self.addons_focus = self.addons_focus.saturating_sub(1);
             }
@@ -2816,15 +3076,16 @@ impl AppState {
 
     fn handle_addon_input(&mut self, key: NavKey) -> AppAction {
         let cols = KB_COLS;
+        let (first, last) = kb_span(URL_KB, self.addon_kb_idx);
         match key {
             NavKey::Left => {
-                if self.addon_kb_idx % cols != 0 {
-                    self.addon_kb_idx -= 1;
+                if first % cols != 0 {
+                    self.addon_kb_idx = first - 1;
                 }
             }
             NavKey::Right => {
-                if self.addon_kb_idx + 1 < URL_KB.len() {
-                    self.addon_kb_idx += 1;
+                if last % cols != cols - 1 {
+                    self.addon_kb_idx = last + 1;
                 }
             }
             NavKey::Up => {
@@ -2835,16 +3096,10 @@ impl AppState {
             NavKey::Down => {
                 self.addon_kb_idx = kb_down(self.addon_kb_idx, URL_KB.len());
             }
-            NavKey::Select | NavKey::NextPage => {
+            NavKey::Select => {
                 let k = URL_KB[self.addon_kb_idx.min(URL_KB.len() - 1)];
                 match k {
-                    "GO" => {
-                        let url = String::from(self.addon_url_input.trim());
-                        if !url.is_empty() {
-                            self.status_line = String::from("Fetching add-on manifest...");
-                            return AppAction::AddAddonSubmit(url);
-                        }
-                    }
+                    "GO" => return self.submit_addon_url(),
                     "DEL" => {
                         self.addon_url_input.pop();
                     }
@@ -2871,10 +3126,30 @@ impl AppState {
                 self.addon_input_mode = false;
                 self.addon_url_input.clear();
             }
-            NavKey::TracksShortcut => self.cycle_shift(),
+            NavKey::TracksShortcut => {
+                self.addon_url_input.pop();
+            }
+            NavKey::Shift => self.cycle_shift(),
+            NavKey::Submit => return self.submit_addon_url(),
             _ => {}
         }
         AppAction::None
+    }
+
+    fn submit_addon_url(&mut self) -> AppAction {
+        let url = String::from(self.addon_url_input.trim());
+        if url.is_empty() {
+            return AppAction::None;
+        }
+        self.status_line = String::from("Fetching add-on manifest...");
+        AppAction::AddAddonSubmit(url)
+    }
+
+    /// A keyboard is open: Triangle, Square, L2 and R2 type.
+    pub fn typing(&self) -> bool {
+        !self.sidebar_focused
+            && ((self.screen == Screen::Search && !self.search_full && self.recent_focus.is_none())
+                || (self.screen == Screen::Addons && self.addon_input_mode))
     }
 
     /// Off -> next letter -> caps lock -> off.
@@ -2979,7 +3254,7 @@ impl AppState {
                 if self.account_signed_in {
                     rows.push(row(Id::SyncNow, Action, "Sync now", "Get add-on changes made on another device", String::from(if self.account_busy { "Syncing..." } else { "" })));
                     rows.push(row(Id::SwitchProfile, Action, "Switch profile", "Each profile has its own add-ons and Continue Watching", if self.account_profile_name.is_empty() { String::from("Not chosen") } else { self.account_profile_name.clone() }));
-                    rows.push(row(Id::Share, Toggle(self.share), "Share with your TV", "Sends what you watch and save here to your Nuvio account. Off: it stays on this PS5", none()));
+                    rows.push(row(Id::Share, Toggle(self.share), "Sync changes to your account", "Shows what you watch and save here in your other Nuvio apps", none()));
                     if self.share && !self.outbox.ops.is_empty() {
                         rows.push(row(Id::Info, Info, "Waiting to be sent", "Goes out by itself when Nuvio can be reached", format!("{}", self.outbox.ops.len())));
                     }
@@ -3012,6 +3287,8 @@ impl AppState {
                 row(Id::HdrOnly, Toggle(self.settings_hdr_only), "HDR only filter", "Hide SDR sources when HDR ones exist", none()),
                 row(Id::AutoplayNext, Toggle(self.settings_autoplay), "Autoplay next episode", "Start the next episode when one ends", none()),
                 row(Id::SkipIntro, Toggle(self.settings_skip), "Skip Intro", "A button to skip intros, recaps and credits. Asks introdb.app by title", none()),
+                row(Id::NextSource, Toggle(self.settings_next_source), "Try the next source", "Tries up to two more when a source does not start", none()),
+                row(Id::StartLast, Toggle(self.settings_start_last), "Start the last source", "Play goes on with the source used last. Circle stops it", none()),
                 row(Id::AudioLang, Choice, "Preferred audio language", "Used when the file has a matching track", lang(self.settings_audio_lang, "File default")),
                 row(Id::AudioOutput, Choice, "Sound output", AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].1, String::from(AUDIO_OUTPUTS[self.audio_output % AUDIO_OUTPUTS.len()].0)),
                 row(Id::AudioDelay, Slider, "Receiver delay", "Raise it when the sound comes later than the picture. Not used for stereo", format!("{} ms", self.audio_delay * AUDIO_DELAY_STEP_MS)),
@@ -3039,7 +3316,7 @@ impl AppState {
                 row(Id::Info, Info, "Diagnostics", "App and player log", String::from("/data/nuvio-rs/nuvio-rs.log")),
             ],
             _ => alloc::vec![
-                row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Get it from ProsperoStore or GitHub" } else { "Native PS5 client" }, format!("v{}", VERSION)),
+                row(Id::Info, Info, "Version", if self.newer_version().is_some() { "An update is available. Install it from the banner on Home" } else { "Native PS5 client" }, format!("v{}", VERSION)),
                 row(Id::UpdateNotice, Toggle(self.update_on), "Tell me about updates", "Asks GitHub for the newest version once a day. Sends nothing about you", none()),
                 row(Id::Info, Info, "Report a problem", "Send your firmware and /data/nuvio-rs/nuvio-rs.log, no other files", String::from("github.com/mutexfs/nuvio-rs-ps5")),
                 row(Id::Info, Info, "Title ID", "PS5 application", String::from("PPSA98787")),
@@ -3091,6 +3368,7 @@ impl AppState {
         let row = self.focused_setting();
         let slider = row.as_ref().map_or(false, |r| r.kind == SettingKind::Slider);
         match key {
+            NavKey::Shift | NavKey::Submit => {}
             NavKey::Left | NavKey::Right if slider => {
                 if let Some(r) = row {
                     self.adjust_slider(r.id, key == NavKey::Right);
@@ -3141,6 +3419,8 @@ impl AppState {
             SettingId::Sort => self.toggle_sort(),
             SettingId::AutoplayNext => self.settings_autoplay = !self.settings_autoplay,
             SettingId::SkipIntro => self.settings_skip = !self.settings_skip,
+            SettingId::NextSource => self.settings_next_source = !self.settings_next_source,
+            SettingId::StartLast => self.settings_start_last = !self.settings_start_last,
             SettingId::Share => self.set_share(!self.share),
             SettingId::PreferDv => self.settings_prefer_dv = !self.settings_prefer_dv,
             SettingId::Hdr => self.settings_hdr = !self.settings_hdr,
@@ -3211,7 +3491,9 @@ impl AppState {
             ("sort", json::s(self.sort_order.label())),
             ("autoplay_next", json::boolean(self.settings_autoplay)),
             ("skip_intro", json::boolean(self.settings_skip)),
-            ("share", json::boolean(self.share)),
+            ("next_source", json::boolean(self.settings_next_source)),
+            ("start_last", json::boolean(self.settings_start_last)),
+            ("sync_changes", json::boolean(self.share)),
             ("prefer_dv", json::boolean(self.settings_prefer_dv)),
             ("hdr", json::boolean(self.settings_hdr)),
             ("hdr_nits", n(HDR_PEAKS[self.hdr_peak % HDR_PEAKS.len()])),
@@ -3287,7 +3569,11 @@ impl AppState {
         self.sub_style.shadow_offset_px = if flag("sub_shadow", true) { 2 } else { 0 };
         self.settings_autoplay = flag("autoplay_next", self.settings_autoplay);
         self.settings_skip = flag("skip_intro", true);
-        self.share = flag("share", false);
+        self.settings_next_source = flag("next_source", true);
+        self.settings_start_last = flag("start_last", false);
+        // Up to 0.14.6 this was "share" and off unless turned on. Who had it off is told once.
+        self.share = flag("sync_changes", true);
+        self.share_notice = v.get("sync_changes").is_none() && v.get("share").and_then(Value::as_bool) == Some(false);
         self.settings_prefer_dv = flag("prefer_dv", self.settings_prefer_dv);
         self.settings_hdr = flag("hdr", self.settings_hdr);
         self.hdr_peak = num("hdr_nits").and_then(|n| HDR_PEAKS.iter().position(|&p| p == n)).unwrap_or(0);

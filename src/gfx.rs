@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::app::{AppState, DetailSection, Screen, SettingKind, ShiftState, SidebarItem, KB_COLS, SEARCH_KB, URL_KB};
+use crate::app::{AppState, DetailSection, Screen, SettingKind, ShiftState, SidebarItem, UpdateStage, kb_span, KB_COLS, SEARCH_KB, URL_KB};
 use crate::font::{
     draw_text_shadow_weight, draw_text_weight, line_height_px, text_width_px, WEIGHT_BOLD,
     WEIGHT_MEDIUM, WEIGHT_REGULAR, WEIGHT_SEMIBOLD,
@@ -962,8 +962,8 @@ fn first_working(images: &ImageStore, links: &[&str]) -> String {
 
 /// Poster for a card: the add-on's own, then MetaHub's for IMDb titles, then the backdrop.
 fn poster_key(images: &ImageStore, meta: &MetaItem) -> String {
-    let hub = if meta.id.starts_with("tt") {
-        format!("https://images.metahub.space/poster/small/{}/img.jpg", meta.id)
+    let hub = if meta.lookup_id().starts_with("tt") {
+        format!("https://images.metahub.space/poster/small/{}/img.jpg", meta.lookup_id())
     } else {
         String::new()
     };
@@ -971,8 +971,8 @@ fn poster_key(images: &ImageStore, meta: &MetaItem) -> String {
 }
 
 fn landscape_key(images: &ImageStore, meta: &MetaItem) -> String {
-    let hub = if meta.id.starts_with("tt") {
-        format!("https://images.metahub.space/background/medium/{}/img", meta.id)
+    let hub = if meta.lookup_id().starts_with("tt") {
+        format!("https://images.metahub.space/background/medium/{}/img", meta.lookup_id())
     } else {
         String::new()
     };
@@ -2362,7 +2362,7 @@ fn draw_search(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     let top = field_y + field_h + dp(16.0);
     let kw = dp(440.0); // 880
     let kx = x0;
-    let kh = dp(270.0); // 540
+    let kh = dp(290.0);
     fill_rounded(fb, kx, top, kw, kh, dp(16.0), p.panel);
     stroke_rounded(fb, kx, top, kw, kh, dp(16.0), 2, alpha(p.divider, 0xCC));
     text(fb, kx + dp(24.0), top + dp(16.0), "ON-SCREEN KEYBOARD", FS_LABEL_M, p.text_tertiary, WEIGHT_SEMIBOLD);
@@ -2374,26 +2374,8 @@ fn draw_search(fb: &mut [u32], state: &AppState, images: &mut ImageStore, p: &Pa
     let grid_w = cols * key_w + (cols - 1) * kgap;
     let gx = kx + (kw.saturating_sub(grid_w)) / 2;
     let gy = top + dp(54.0);
-    for (i, key) in SEARCH_KB.iter().enumerate() {
-        let r = i / cols;
-        let c = i % cols;
-        let kxx = gx + c * (key_w + kgap);
-        let kyy = gy + r * (key_h + kgap);
-        let focused = !state.sidebar_focused && state.recent_focus.is_none() && state.search_kb_idx == i;
-        if focused {
-            fill_rounded(fb, kxx, kyy, key_w, key_h, dp(12.0), p.focus_ring);
-            let px = if key.len() > 2 { FS_LABEL_M } else { FS_TITLE_S };
-            let tw = text_width_px(key, px, WEIGHT_SEMIBOLD);
-            text(fb, kxx + (key_w.saturating_sub(tw)) / 2, kyy + (key_h.saturating_sub(line_box_px(px))) / 2, key, px, p.background, WEIGHT_SEMIBOLD);
-        } else {
-            fill_rounded(fb, kxx, kyy, key_w, key_h, dp(12.0), p.surface_variant);
-            stroke_rounded(fb, kxx, kyy, key_w, key_h, dp(12.0), 2, alpha(p.divider, 0xAA));
-            let px = if key.len() > 2 { FS_LABEL_M } else { FS_TITLE_S };
-            let tw = text_width_px(key, px, WEIGHT_SEMIBOLD);
-            let col = if *key == "GO" { p.secondary } else { p.text_primary };
-            text(fb, kxx + (key_w.saturating_sub(tw)) / 2, kyy + (key_h.saturating_sub(line_box_px(px))) / 2, key, px, col, WEIGHT_SEMIBOLD);
-        }
-    }
+    let focus = if state.sidebar_focused || state.recent_focus.is_some() { None } else { Some(state.search_kb_idx) };
+    draw_keys(fb, SEARCH_KB, (gx, gy), (key_w, key_h), kgap, focus, ShiftState::Off, p);
 
     // Results panel: poster grid of live search results.
     let rx = kx + kw + dp(14.0);
@@ -2466,10 +2448,9 @@ fn stream_badge_list(stream: &StreamEntry) -> Vec<String> {
     if all.contains("bluray") || all.contains("blu-ray") || all.contains("blu.ray") { push_badge(&mut out, "BLURAY"); }
     if all.contains("web-dl") || all.contains("webdl") || all.contains("web.dl") { push_badge(&mut out, "WEB-DL"); }
     if all.contains("webrip") { push_badge(&mut out, "WEBRIP"); }
-    if all.contains("dolby vision") || all.contains(".dv.") || all.contains(" dv ") || all.contains(".dv")
-        || badge_l.contains("dv") { push_badge(&mut out, "DV"); }
+    if crate::streams::says_dv(&all) { push_badge(&mut out, "DV"); }
     if all.contains("hdr10+") { push_badge(&mut out, "HDR10+"); }
-    if (all.contains("hdr") && !all.contains("hdr10+")) || badge_l.contains("hdr") { push_badge(&mut out, "HDR"); }
+    if (crate::streams::says_hdr(&all) && !all.contains("hdr10+")) || badge_l.contains("hdr") { push_badge(&mut out, "HDR"); }
     if all.contains("hevc") || all.contains("x265") || all.contains("h.265") || all.contains("h265") { push_badge(&mut out, "HEVC"); }
     if all.contains("avc") || all.contains("x264") || all.contains("h.264") || all.contains("h264") { push_badge(&mut out, "H.264"); }
     if all.contains("av1") { push_badge(&mut out, "AV1"); }
@@ -3651,7 +3632,7 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     let tx = pad + dp(40.0);
     let ty = (h - LH_TITLE_M - dp(2.0) - LH_BODY_S) / 2;
     text(fb, tx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_TITLE_M, p.text_primary, WEIGHT_SEMIBOLD);
-    text(fb, tx, ty + LH_TITLE_M + dp(2.0), "Update available", FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
+    text(fb, tx, ty + LH_TITLE_M + dp(2.0), if state.update_stage == UpdateStage::Ready { "Close Nuvio to install it" } else { "Update available" }, FS_BODY_S, p.text_secondary, WEIGHT_REGULAR);
 
     let (r, cy) = (dp(22.0), h / 2);
     let cx = WIDTH - pad - r;
@@ -3662,7 +3643,7 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     }
     icon_art(fb, images, "asset:icon_close", cx - dp(11.0), cy - dp(11.0), dp(22.0), if on { p.on_secondary } else { p.text_primary });
 
-    let label = "How to update";
+    let label = state.update_label();
     let bw = text_width_px(label, FS_LABEL_L, WEIGHT_SEMIBOLD) + dp(36.0);
     let bh = LH_LABEL_L + dp(20.0);
     let (bx, by) = (cx - r - dp(12.0) - bw, (h - bh) / 2);
@@ -3678,10 +3659,11 @@ fn draw_update_banner(fb: &mut [u32], state: &AppState, images: &ImageStore, p: 
     }
 }
 
-/// Where to get it: this app does not replace itself.
+/// Downloads the new version and says when to close the app. Without that: where to get it.
 fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
     fill_rect_alpha(fb, 0, 0, WIDTH, HEIGHT, C_BLACK, 170);
-    let (w, h) = (dp(520.0), dp(372.0));
+    let failed = matches!(state.update_stage, UpdateStage::Failed(_));
+    let (w, h) = (dp(520.0), if failed { dp(396.0) } else { dp(196.0) });
     let (x, y) = ((WIDTH - w) / 2, (HEIGHT - h) / 2);
     fill_rounded(fb, x, y, w, h, dp(20.0), p.background_elevated);
     stroke_rounded(fb, x, y, w, h, dp(20.0), 2, alpha(p.divider, 0xAA));
@@ -3689,15 +3671,39 @@ fn draw_update_info(fb: &mut [u32], state: &AppState, p: &Palette) {
     let mut ty = y + dp(24.0);
     text_center(fb, cx, ty, &format!("Nuvio RS v{}", state.update_latest), FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
     ty += LH_HEADLINE_M + dp(6.0);
-    text_center(fb, cx, ty, "Update it in ProsperoStore on this PS5,", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
-    ty += LH_BODY_M;
-    text_center(fb, cx, ty, "or scan the code for the download and what is new.", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
-    ty += LH_BODY_M + dp(14.0);
-    let size = dp(184.0);
-    if draw_qr(fb, "https://github.com/mutexfs/nuvio-rs-ps5/releases/latest", cx - size / 2, ty, size) {
-        ty += size + dp(12.0);
+    let mut line = |fb: &mut [u32], t: &str| {
+        text_center(fb, cx, ty, t, FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+        ty += LH_BODY_M;
+    };
+    match &state.update_stage {
+        UpdateStage::Failed(why) => {
+            line(fb, why);
+            line(fb, "Update it in ProsperoStore, or scan the code.");
+            ty += dp(14.0);
+            let size = dp(184.0);
+            if draw_qr(fb, "https://github.com/mutexfs/nuvio-rs-ps5/releases/latest", cx - size / 2, ty, size) {
+                ty += size + dp(12.0);
+            }
+            text_center(fb, cx, ty, "github.com/mutexfs/nuvio-rs-ps5", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+        }
+        UpdateStage::Ready => {
+            line(fb, "The update is ready.");
+            line(fb, "Close Nuvio to install it, wait 5 seconds, then open it again.");
+            line(fb, "Your login and settings stay.");
+        }
+        UpdateStage::Idle | UpdateStage::Working(_) => {
+            let done = if let UpdateStage::Working(n) = state.update_stage { n.min(100) as usize } else { 0 };
+            line(fb, &if done < 100 { format!("Downloading  {} %", done) } else { String::from("Checking the download") });
+            ty += dp(12.0);
+            let (bx, bw, bh) = (x + dp(40.0), w - dp(80.0), dp(8.0));
+            fill_rounded(fb, bx, ty, bw, bh, bh / 2, p.background_card);
+            if done > 0 {
+                fill_rounded(fb, bx, ty, (bw * done / 100).max(bh), bh, bh / 2, p.secondary);
+            }
+            ty += bh + dp(14.0);
+            text_center(fb, cx, ty, "You can close this and go on. The download continues.", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
+        }
     }
-    text_center(fb, cx, ty, "github.com/mutexfs/nuvio-rs-ps5", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
 }
 
 fn draw_trailer(fb: &mut [u32], state: &AppState, p: &Palette) {
@@ -3728,12 +3734,50 @@ fn draw_trailer(fb: &mut [u32], state: &AppState, p: &Palette) {
     text_center(fb, cx, ty, &truncate_fit(&link, FS_BODY_S, WEIGHT_REGULAR, w - dp(48.0)), FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
 }
 
+/// The keys of an on-screen keyboard. The wide ones show the button that does the same.
+fn draw_keys(fb: &mut [u32], keys: &[&str], at: (usize, usize), size: (usize, usize), gap: usize, focus: Option<usize>, shift: ShiftState, p: &Palette) {
+    let mut i = 0;
+    while i < keys.len() {
+        let (first, last) = kb_span(keys, i);
+        i = last + 1;
+        let x = at.0 + first % KB_COLS * (size.0 + gap);
+        let y = at.1 + first / KB_COLS * (size.1 + gap);
+        let w = (last - first + 1) * (size.0 + gap) - gap;
+        let h = size.1;
+        let focused = focus.map_or(false, |f| f >= first && f <= last);
+        let (label, pad) = match keys[first] {
+            "SHIFT" if shift == ShiftState::Lock => (String::from("Caps"), Some(Pad::L2)),
+            "SHIFT" => (String::from("Shift"), Some(Pad::L2)),
+            "SPC" => (String::from("Space"), Some(Pad::Triangle)),
+            "DEL" => (String::from("Delete"), Some(Pad::Square)),
+            "GO" => (String::from("Go"), Some(Pad::R2)),
+            "CLR" => (String::from("Clear"), None),
+            k if shift != ShiftState::Off => (k.to_ascii_uppercase(), None),
+            k => (String::from(k), None),
+        };
+        let lit = keys[first] == "SHIFT" && shift != ShiftState::Off;
+        fill_rounded(fb, x, y, w, h, dp(12.0), if focused { p.focus_ring } else if lit { p.text_secondary } else { p.surface_variant });
+        if !focused {
+            stroke_rounded(fb, x, y, w, h, dp(12.0), 2, alpha(p.divider, 0xAA));
+        }
+        let px = if label.len() > 1 { FS_LABEL_M } else { FS_TITLE_S };
+        let ink = if focused || lit { p.background } else if keys[first] == "GO" { p.secondary } else { p.text_primary };
+        let icon = pad.map_or(0, |b| pad_glyph_w(b) + dp(5.0));
+        let tw = text_width_px(&label, px, WEIGHT_SEMIBOLD);
+        let tx = x + w.saturating_sub(icon + tw) / 2;
+        if let Some(b) = pad {
+            draw_pad_glyph(fb, b, tx, y + h / 2);
+        }
+        text(fb, tx + icon, y + h.saturating_sub(line_box_px(px)) / 2, &label, px, ink, WEIGHT_SEMIBOLD);
+    }
+}
+
 fn draw_addon_input(fb: &mut [u32], state: &AppState, p: &Palette) {
     background_fill(fb, state, p);
     let x0 = ROOT_X;
     let content_w = ROOT_R - x0;
     text(fb, x0, dp(24.0), "Add add-on by URL", FS_HEADLINE_M, p.text_primary, WEIGHT_SEMIBOLD);
-    text(fb, x0, dp(24.0) + LH_HEADLINE_M + dp(8.0), "Paste or type the manifest base URL, then select GO", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
+    text(fb, x0, dp(24.0) + LH_HEADLINE_M + dp(8.0), "Paste or type the manifest base URL, then press R2", FS_BODY_M, p.text_secondary, WEIGHT_REGULAR);
     let fy = dp(24.0) + LH_HEADLINE_M + dp(8.0) + LH_BODY_M + dp(16.0);
     let fh = dp(54.0); // 108
     fill_rounded_alpha(fb, x0, fy, content_w, fh, dp(14.0), p.panel, 0xF0);
@@ -3750,34 +3794,8 @@ fn draw_addon_input(fb: &mut [u32], state: &AppState, p: &Palette) {
     let gap = dp(5.0);
     let grid_w = cols * key_w + (cols - 1) * gap;
     let gx = x0 + (content_w.saturating_sub(grid_w)) / 2;
-    let shifted = state.addon_shift != ShiftState::Off;
-    for (i, raw_key) in URL_KB.iter().enumerate() {
-        let label = match *raw_key {
-            "SHIFT" if state.addon_shift == ShiftState::Lock => String::from("CAPS"),
-            k if shifted => k.to_ascii_uppercase(),
-            k => String::from(k),
-        };
-        let key = &label.as_str();
-        let lit = shifted && *raw_key == "SHIFT";
-        let r = i / cols;
-        let c = i % cols;
-        let kx = gx + c * (key_w + gap);
-        let kyy = ky + r * (key_h + gap);
-        let focused = !state.sidebar_focused && state.addon_kb_idx == i;
-        if focused {
-            fill_rounded(fb, kx, kyy, key_w, key_h, dp(12.0), p.focus_ring);
-            let px = if key.len() > 2 { FS_LABEL_M } else { FS_TITLE_S };
-            let tw = text_width_px(key, px, WEIGHT_SEMIBOLD);
-            text(fb, kx + (key_w.saturating_sub(tw)) / 2, kyy + (key_h.saturating_sub(line_box_px(px))) / 2, key, px, p.background, WEIGHT_SEMIBOLD);
-        } else {
-            fill_rounded(fb, kx, kyy, key_w, key_h, dp(12.0), if lit { p.text_secondary } else { p.surface_variant });
-            stroke_rounded(fb, kx, kyy, key_w, key_h, dp(12.0), 2, alpha(p.divider, 0xAA));
-            let px = if key.len() > 2 { FS_LABEL_M } else { FS_TITLE_S };
-            let tw = text_width_px(key, px, WEIGHT_SEMIBOLD);
-            let col2 = if lit { p.background } else if *key == "GO" { p.secondary } else { p.text_primary };
-            text(fb, kx + (key_w.saturating_sub(tw)) / 2, kyy + (key_h.saturating_sub(line_box_px(px))) / 2, key, px, col2, WEIGHT_SEMIBOLD);
-        }
-    }
+    let focus = if state.sidebar_focused { None } else { Some(state.addon_kb_idx) };
+    draw_keys(fb, URL_KB, (gx, ky), (key_w, key_h), gap, focus, state.addon_shift, p);
     let ty = ky + ((URL_KB.len() + cols - 1) / cols) * (key_h + gap) + dp(20.0);
     text(fb, x0, ty, "The add-on is fetched through ps5-streambuf and its manifest is cached locally.", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
     text(fb, x0, ty + LH_BODY_S + dp(6.0), "Circle cancels  •  URL is stored locally and never printed to logs", FS_BODY_S, p.text_tertiary, WEIGHT_REGULAR);
@@ -4716,6 +4734,8 @@ enum Pad {
     Square,
     L1,
     R1,
+    L2,
+    R2,
     DpadH,
     DpadV,
 }
@@ -4779,7 +4799,7 @@ fn fill_shape(fb: &mut [u32], cx: usize, cy: usize, ext: usize, color: u32, dist
 
 fn pad_glyph_w(pad: Pad) -> usize {
     match pad {
-        Pad::L1 | Pad::R1 => 42,
+        Pad::L1 | Pad::R1 | Pad::L2 | Pad::R2 => 42,
         _ => PROMPT_D,
     }
 }
@@ -4791,11 +4811,16 @@ fn draw_pad_glyph(fb: &mut [u32], pad: Pad, x: usize, cy: usize) {
     const RIM: u32 = 0x4DFF_FFFF;
     const HW: f32 = 1.15; // half stroke width
     match pad {
-        Pad::L1 | Pad::R1 => {
+        Pad::L1 | Pad::R1 | Pad::L2 | Pad::R2 => {
             let key = |x: f32, y: f32| rbox_dist(x, y, 21.0, 14.0, 8.0);
             fill_shape(fb, cx, cy, 24, CAP, key);
             fill_shape(fb, cx, cy, 24, RIM, |x, y| abs_f32(key(x, y) + 0.75) - 0.75);
-            let label = if pad == Pad::L1 { "L1" } else { "R1" };
+            let label = match pad {
+                Pad::L1 => "L1",
+                Pad::R1 => "R1",
+                Pad::L2 => "L2",
+                _ => "R2",
+            };
             let tw = text_width_px(label, 18.0, WEIGHT_SEMIBOLD);
             draw_text_weight(fb, cx.saturating_sub(tw / 2), cap_top(cy, 18.0), label, 18.0, PROMPT_INK, WEIGHT_SEMIBOLD);
             return;
@@ -4880,9 +4905,14 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
         items.push((&[Cross], "Select"));
         items.push((&[Circle], "Close"));
     } else if state.update_info {
-        items.push((&[Circle], "Close"));
+        match state.update_stage {
+            UpdateStage::Ready => items.push((&[Cross], "Close Nuvio")),
+            UpdateStage::Failed(_) => items.push((&[Cross], "Try again")),
+            _ => {}
+        }
+        items.push((&[Circle], if state.update_stage == UpdateStage::Ready { "Later" } else { "Close" }));
     } else if state.update_focus > 0 {
-        items.push((&[Cross], if state.update_focus == 1 { "How to update" } else { "Dismiss" }));
+        items.push((&[Cross], if state.update_focus == 1 { state.update_label() } else { "Dismiss" }));
         items.push((&[Circle], "Dismiss"));
     } else if state.sidebar_focused && !on_detail {
         items.push((&[Cross], "Open"));
@@ -4933,7 +4963,12 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
                 items.push((&[Circle], if back { "Back" } else { "Exit" }));
             }
             Screen::Search => {
-                items.push((&[Cross], if SEARCH_KB.get(state.search_kb_idx) == Some(&"GO") { "Search" } else { "Type" }));
+                items.push((&[Cross], "Type"));
+                if !state.search_query.is_empty() {
+                    items.push((&[Triangle], "Space"));
+                    items.push((&[Square], "Delete"));
+                    items.push((&[R2], "Go"));
+                }
                 if !state.search_results.is_empty() {
                     items.push((&[R1], "Open first result"));
                 }
@@ -4967,7 +5002,9 @@ fn draw_helper_bar(fb: &mut [u32], state: &AppState, p: &Palette) {
             Screen::Addons => {
                 if state.addon_input_mode {
                     items.push((&[Cross], "Type"));
-                    items.push((&[Square], "Shift"));
+                    items.push((&[Square], "Delete"));
+                    items.push((&[L2], "Shift"));
+                    items.push((&[R2], "Go"));
                     items.push((&[Circle], "Cancel"));
                 } else {
                     if state.addons_focus < state.addons.len() {
@@ -5124,6 +5161,8 @@ pub struct PlayerOsd<'a> {
     pub sub_label: &'a str,
     /// Set while the picture is not moving because data is on its way.
     pub spinner: Option<u32>,
+    /// It has waited so long that Circle leaves the video.
+    pub stuck: bool,
     /// The bar shows a place that has not been jumped to yet.
     pub scrubbing: bool,
 }
@@ -5184,6 +5223,12 @@ fn ov_fade_v(fb: &mut [u32], x: usize, y: usize, w: usize, h: usize, rgb: u32, a
 }
 
 /// One subtitle line or more, `bottom_margin` above the edge.
+/// Width of a line, for the tests.
+#[allow(dead_code)]
+pub fn text_px(t: &str, px: f32) -> usize {
+    text_width_px(t, px, WEIGHT_REGULAR)
+}
+
 pub fn render_subtitle(fb: &mut [u32], line_text: &str, style: &SubtitleStyle, bottom_margin: usize) {
     let px = if style.font_size_1080p > 0 {
         style.font_size_1080p as f32
@@ -5242,16 +5287,11 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             badges.push("AV1");
         } else if hud_u.contains("AVC") || hud_u.contains("h264") {
             badges.push("H.264");
-        } else {
-            badges.push("VIDEO");
         }
         if hud_u.contains("DV") {
             badges.push("DOLBY VISION");
         } else if hud_u.contains("HDR10") || hud_u.contains("HDR") {
             badges.push("HDR10");
-        }
-        if hud_u.contains("HW") || hud_u.contains("VDEC2") {
-            badges.push("HW VDEC2");
         }
         if hud_u.contains("4K") || hud_u.contains("3840") || hud_u.contains("2160") {
             badges.push("4K");
@@ -5292,8 +5332,8 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
         draw_text_shadow_weight(fb, left, 966, osd.position_text, 15.0, C_WHITE, WEIGHT_MEDIUM, 1);
         let dur_w = text_width_px(osd.duration_text, 15.0, WEIGHT_MEDIUM);
         draw_text_shadow_weight(fb, right.saturating_sub(dur_w), 966, osd.duration_text, 15.0, C_NEUTRAL_200, WEIGHT_MEDIUM, 1);
-        // HUD + track info
-        let hud_line = format!("{}   ·   Audio: {}   ·   Subtitles: {}", fit_text(osd.hud, 14.0, WEIGHT_REGULAR, 1050), osd.audio_label, osd.sub_label);
+        // Track info. The technical line is in the log.
+        let hud_line = format!("Audio: {}   ·   Subtitles: {}", osd.audio_label, osd.sub_label);
         draw_text_shadow_weight(fb, left, 998, &hud_line, 14.0, C_NEUTRAL_200, WEIGHT_REGULAR, 1);
         // Controls hint
         draw_prompts(fb, left, 1046, &[
@@ -5301,7 +5341,7 @@ pub fn render_player_overlay(fb: &mut [u32], osd: &PlayerOsd) {
             (&[Pad::DpadH], "Seek (hold: faster)"),
             (&[Pad::L1, Pad::R1], "60 s"),
             (&[Pad::Square], "Audio & Subtitles"),
-            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else { "Back" }),
+            (&[Pad::Circle], if osd.scrubbing { "Cancel" } else if osd.stuck { "Back" } else { "Hide" }),
         ]);
     }
     if let Some(ms) = osd.spinner {

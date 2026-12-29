@@ -1,7 +1,8 @@
 //! A controller without hands: presses buttons from a script, for tests.
 //!
-//! `/data/nuvio-rs/robot.txt` is read once at start and emptied. Words, split by
-//! spaces: `U D L R X O S T L1 R1` press a button, `R*5` five times, `R:2000`
+//! `/data/nuvio-rs/robot.txt` is read at start and emptied. While a script runs, a
+//! new one put there takes its place within a second. Words, split by
+//! spaces: `U D L R X O S T L1 R1 L2 R2` press a button, `R*5` five times, `R:2000`
 //! holds it for 2 s, `w:500` waits, `pic:60000` waits for the first picture,
 //! `stop` leaves the player, `mark:name` writes the measurements to the log and
 //! `mark:shot1` saves the layer over the video.
@@ -34,8 +35,11 @@ struct Robot {
 
 static mut ROBOT: Option<Robot> = None;
 static mut PLAYING: bool = false;
+/// Somebody pressed a button: the script is over, but the run still saves nothing.
+static mut TAKEN: bool = false;
 /// Sources that did not open since the last picture.
 static mut FAILED: usize = 0;
+static mut LOOKED: i64 = 0;
 
 fn parse(text: &str) -> Vec<Step> {
     let mut out = Vec::new();
@@ -58,6 +62,8 @@ fn parse(text: &str) -> Vec<Step> {
             "OPT" => io::BTN_OPTIONS,
             "L1" => io::BTN_L1,
             "R1" => io::BTN_R1,
+            "L2" => io::BTN_L2,
+            "R2" => io::BTN_R2,
             _ => 0,
         };
         for _ in 0..times {
@@ -90,12 +96,29 @@ pub fn active() -> bool {
     unsafe { ROBOT.is_some() }
 }
 
+/// The script decides what plays, not "Try the next source" or autoplay.
+pub fn leads() -> bool {
+    active() && !taken()
+}
+
+pub fn taken() -> bool {
+    unsafe { TAKEN }
+}
+
+pub fn take() {
+    unsafe { TAKEN = true }
+}
+
 pub fn finish() {
     unsafe { ROBOT = None }
 }
 
 /// Fills in the buttons. Returns a `mark` that has just been reached.
 pub unsafe fn pad(now: i64, pd: &mut io::PadData) -> Option<String> {
+    if ROBOT.is_some() && !TAKEN && now - LOOKED >= 1000 {
+        LOOKED = now;
+        load(now);
+    }
     let r = ROBOT.as_mut()?;
     let held = now - r.since;
     let done = match r.steps.get(r.at) {
@@ -136,6 +159,9 @@ pub unsafe fn pad(now: i64, pd: &mut io::PadData) -> Option<String> {
 /// The command the script is waiting at. `done_cmd` moves on.
 pub fn command() -> Option<String> {
     unsafe {
+        if TAKEN {
+            return None;
+        }
         match ROBOT.as_ref().map(|r| r.steps.get(r.at)) {
             Some(Some(Step::Cmd(c))) => Some(c.clone()),
             Some(None) => Some(String::from("end")),

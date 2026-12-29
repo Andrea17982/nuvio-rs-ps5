@@ -1,6 +1,6 @@
 //! Subtitles outside the video, parts to skip, cast, library and sharing.
 use crate::app::{self, AppAction, AppState, NavKey, Screen};
-use crate::{account, addons, extras, files, models, panel, share, subtitles};
+use crate::{account, addons, extras, files, models, panel, share, streams, subtitles};
 
 pub fn run() {
     subtitle_files();
@@ -8,6 +8,7 @@ pub fn run() {
     sharing();
     trailers();
     episode_lengths();
+    source_badges();
 }
 
 fn subtitle_files() {
@@ -24,6 +25,8 @@ fn subtitle_files() {
     assert_eq!(parse_any(ass), [SubtitleCue { start_ms: 1500, end_ms: 2000, text: String::from("Well, yes\nno") }]);
     assert_eq!(decode_text(b"caf\xe9 \x93x\x94"), "caf\u{e9} \u{201C}x\u{201D}");
     assert_eq!((decode_text(b"\xff\xfeH\0i\0"), decode_text(b"\xfe\xff\0H\0i")), (String::from("Hi"), String::from("Hi")));
+    let clean = |s: &str| { let mut o = String::new(); strip_markup(s, &mut o); o };
+    assert_eq!((clean("I <3 you").as_str(), clean("a < b, <i>c</i> > d").as_str(), clean("<00:01.500><c.x>Hi</c> <").as_str()), ("I <3 you", "a < b, c > d", "Hi <"));
     assert!(parse_any("<html>nothing</html>").is_empty() && parse_any("").is_empty());
 
     let item = |n: &str, d: bool| files::FileItem { name: String::from(n), dir: d, size: 9 };
@@ -90,10 +93,18 @@ fn sharing() {
     st.detail_action_idx = 1;
     let id = st.metas[film].id.clone();
     // off: stays here, nothing to send
+    assert!(st.share);
+    st.set_share(false);
     st.handle_key(NavKey::Select);
     assert!(st.in_library() && st.outbox.ops.is_empty() && st.library.items[0].local);
     assert!(st.record_progress(600_000, 6_000_000, false) && st.outbox.ops.is_empty());
     // on: what is here goes too
+    let saved = |st: &AppState| st.outbox.ops.iter().filter(|o| o.what == What::Save).count();
+    // the default after an update: saved titles go, old positions stay
+    st.queue_saved();
+    st.queue_saved();
+    assert_eq!((saved(&st), st.outbox.ops.len()), (1, 1));
+    st.outbox.ops.clear();
     st.set_share(true);
     let kinds = |st: &AppState| st.outbox.ops.iter().map(|o| o.what).collect::<Vec<_>>();
     assert_eq!(kinds(&st), [What::Save, What::Progress]);
@@ -156,11 +167,29 @@ fn sharing() {
     st.handle_key(NavKey::Back);
     assert_eq!((st.screen, st.sidebar_idx), (Screen::Library, 3));
     let mut again = AppState::new();
-    assert!(!again.share && again.settings_skip);
-    st.share = true;
+    assert!(again.share && again.settings_skip && again.settings_next_source);
+    st.share = false;
     st.settings_skip = false;
+    st.settings_next_source = false;
+    st.settings_start_last = true;
     again.apply_settings_json(st.settings_to_json().as_bytes());
-    assert!(again.share && !again.settings_skip);
+    assert!(!again.share && !again.share_notice && !again.settings_skip && !again.settings_next_source && again.settings_start_last);
+    // settings from 0.14.6: on for everyone, and only who had it off is told
+    for (old, told) in [(&b"{\"share\":false}"[..], true), (b"{\"share\":true}", false), (b"{}", false)] {
+        again.apply_settings_json(old);
+        assert_eq!((again.share, again.share_notice), (true, told));
+    }
+    assert!(crate::gfx::toast_fits(crate::app::SYNC_NOTICE));
+    // controls of the player: Circle sends them away, also while paused; a button brings them back
+    let mut bar = crate::app::PlayerBar::default();
+    assert!(!bar.on(0, false) && bar.on(0, true));
+    bar.show(5000);
+    assert!(bar.on(4999, false) && !bar.on(5000, false));
+    bar.hide();
+    bar.linger(9000);
+    assert!(!bar.on(100, false) && !bar.on(100, true));
+    bar.show(5000);
+    assert!(bar.on(100, false) && bar.on(6000, true));
     println!("PASS files: library and sharing");
 }
 
@@ -246,4 +275,32 @@ fn episode_lengths() {
     let l = extras::parse_lengths(br#"[{"season":1,"number":2,"runtime":56},{"season":1,"number":null,"runtime":5},{"season":1,"number":3,"runtime":null}]"#);
     assert_eq!(l, vec![(1, 2, 56)]);
     assert!(extras::parse_lengths(b"<html>").is_empty());
+}
+
+fn source_badges() {
+    let tag = |t: &str| streams::extract_badge_and_score(t).0;
+    for t in ["The.Adventures.of.Tintin.1080p.x264", "Advent.1080p.DVD.Remaster", "Old.1080p.DVDRip", "Old.1080p.HDRip"] {
+        assert_eq!(tag(t), "1080P", "{}", t);
+    }
+    for t in ["A.2160p.DV.HDR.mkv", "A 2160p [DV]", "A.2160p.DoVi", "A 2160p Dolby Vision", "A.2160p.DV", "A 4K HDR10+|DV"] {
+        assert_eq!(tag(t), "4K DV", "{}", t);
+    }
+    for t in ["A.2160p.HDR", "A.2160p.HDR10.x265", "A 2160p HDR10+", "A.2160p.HDR10Plus", "A 2160p [HDR]"] {
+        assert_eq!(tag(t), "4K HDR", "{}", t);
+    }
+    // A direct link knows as much as a torrent with the same details.
+    let one = |name: &str, title: &str, file: &str, size: Option<u64>| {
+        let s = |t: &str| Some(String::from(t));
+        let items = [addons::StreamItem { name: s(name), title: s(title), filename: s(file), video_size: size, url: s("https://h/1"), ..Default::default() }];
+        let e = addons::aggregate_streams(&[addons::StreamGroup { source: "T", origin: "o", streams: &items }]).remove(0).entry;
+        (e.badge, e.size_label, e.size_mb)
+    };
+    let is = |b: &str, l: &str, mb: u64| (String::from(b), String::from(l), mb);
+    assert_eq!(one("Addon", "Cached", "A.2160p.DV.REMUX.mkv", Some(60 << 30)), is("4K REMUX DV", "60.00 GB", 61440));
+    assert_eq!(one("[TB+] Addon\n4k HDR", "A film 12 GB", "", Some(60 << 30)), is("4K HDR", "12 GB", 12288));
+    assert_eq!(one("Addon 4K Dolby Vision", "A film", "", None), is("4K DV", "SIZE ?", 0));
+    assert_eq!(one("4KHDHub", "A.1080p", "", Some(0)), is("1080P", "SIZE ?", 0));
+    assert_eq!(one("4K Adventure HDRezka", "A.1080p", "", None), is("1080P", "SIZE ?", 0));
+    assert_eq!(one("4KHDHub DVDs", "A film", "", None), is("HD", "SIZE ?", 0));
+    println!("PASS source badges");
 }

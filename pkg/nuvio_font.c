@@ -74,6 +74,8 @@ static int g_descent[4];
 static int g_line_gap[4];
 static int g_font_ready;
 
+static void nuvio_arabic_init(void);
+
 static int nuvio_font_index(int weight) {
     if (weight <= 400) return 0;
     if (weight <= 500) return 1;
@@ -93,6 +95,7 @@ void nuvio_font_init(void) {
         stbtt_GetFontVMetrics(&g_fonts[i], &g_ascent[i], &g_descent[i], &g_line_gap[i]);
     }
     g_font_ready = ok;
+    nuvio_arabic_init();
 }
 
 static float nuvio_font_scale_w(float px, int weight) {
@@ -152,26 +155,216 @@ static int nuvio_no_shape(int cp) {
     return cp >= 0x1F000 || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0x200D || cp == 0x20E3;
 }
 
-static float nuvio_measure_range(const unsigned char *s, size_t len, float px, int weight) {
-    float scale = nuvio_font_scale_w(px, weight);
-    if (scale == 0.0f || !s || len == 0) return 0.0f;
+#include "nuvio_arabic.h"
+#include "assets/arabic_regular_ttf.h"
+#include "assets/arabic_semibold_ttf.h"
+#include "assets/notes_ttf.h"
+
+/* Letters Inter does not have come from Noto Sans Arabic: up to medium, and from semibold. */
+static stbtt_fontinfo g_arabic[2];
+static int g_arabic_ready;
+/* Music signs, common in subtitles, from Noto Sans Symbols. */
+static stbtt_fontinfo g_notes;
+static int g_notes_ready;
+
+static void nuvio_arabic_init(void) {
+    const unsigned char *data[2] = { g_nuvio_arabic_regular_ttf, g_nuvio_arabic_semibold_ttf };
+    int ok = 1;
+    for (int i = 0; i < 2; ++i)
+        if (!stbtt_InitFont(&g_arabic[i], data[i], stbtt_GetFontOffsetForIndex(data[i], 0))) ok = 0;
+    g_arabic_ready = ok;
+    g_notes_ready = stbtt_InitFont(&g_notes, g_nuvio_notes_ttf, stbtt_GetFontOffsetForIndex(g_nuvio_notes_ttf, 0)) != 0;
+}
+
+/* The font that has this letter. Glyph 0 (a box) when none has. */
+static stbtt_fontinfo *nuvio_font_for(int cp, int weight, int *glyph) {
     stbtt_fontinfo *font = &g_fonts[nuvio_font_index(weight)];
-    const unsigned char *end = s + len;
+    *glyph = stbtt_FindGlyphIndex(font, cp);
+    if (*glyph == 0 && cp >= 0x2669 && cp <= 0x266F && g_notes_ready) {
+        *glyph = stbtt_FindGlyphIndex(&g_notes, cp);
+        return &g_notes;
+    }
+    if (*glyph == 0 && cp >= 0x600 && g_arabic_ready) {
+        stbtt_fontinfo *ar = &g_arabic[weight > 500];
+        int g = stbtt_FindGlyphIndex(ar, cp);
+        if (g) { *glyph = g; return ar; }
+    }
+    return font;
+}
+
+static int nuvio_is_rtl(int cp) {
+    if ((cp >= 0x660 && cp <= 0x669) || (cp >= 0x6F0 && cp <= 0x6F9) || (cp >= 0x66A && cp <= 0x66C)) return 0;
+    return (cp >= 0x590 && cp <= 0x8FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC);
+}
+
+/* Vowel signs: they need placing above the letter before, which stb_truetype cannot do. Left out, as in most subtitles. */
+static int nuvio_is_mark(int cp) {
+    return (cp >= 0x610 && cp <= 0x61A) || (cp >= 0x64B && cp <= 0x65F) || cp == 0x670 ||
+           (cp >= 0x6D6 && cp <= 0x6DC) || (cp >= 0x6DF && cp <= 0x6E4) || cp == 0x6E7 || cp == 0x6E8 ||
+           (cp >= 0x6EA && cp <= 0x6ED) || (cp >= 0x591 && cp <= 0x5BD) || cp == 0x5BF || cp == 0x5C1 || cp == 0x5C2;
+}
+
+static int nuvio_is_control(int cp) {
+    return (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+}
+
+static const ArLetter *nuvio_ar_letter(int cp) {
+    int lo = 0, hi = (int)(sizeof(AR_LETTERS) / sizeof(AR_LETTERS[0])) - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (AR_LETTERS[mid].cp == cp) return &AR_LETTERS[mid];
+        if (AR_LETTERS[mid].cp < cp) lo = mid + 1; else hi = mid - 1;
+    }
+    return NULL;
+}
+
+/* Can be joined to the letter after it (left) / before it (right). */
+static int nuvio_joins_next(int cp) {
+    const ArLetter *a = nuvio_ar_letter(cp);
+    return cp == 0x640 || cp == 0x200D || (a && a->form[2]);
+}
+static int nuvio_joins_prev(int cp) {
+    const ArLetter *a = nuvio_ar_letter(cp);
+    return cp == 0x640 || cp == 0x200D || (a && a->form[1]);
+}
+
+static int nuvio_mirror(int cp) {
+    static const char *pairs = "()[]{}<>";
+    if (cp == 0xAB) return 0xBB;
+    if (cp == 0xBB) return 0xAB;
+    for (int i = 0; pairs[i]; ++i)
+        if (pairs[i] == cp) return pairs[i ^ 1];
+    return cp;
+}
+
+/* Arabic letters of one line in the shape and the order they are drawn, from left to
+ * right. NULL when nothing runs from right to left, which is nearly always. */
+static int *nuvio_visual(const unsigned char *s, size_t len, int *count) {
+    size_t n = 0;
+    int maybe = 0;
+    for (; n < len && s[n] && s[n] != '\n' && s[n] != '\r'; ++n)
+        if ((s[n] >= 0xD6 && s[n] <= 0xDF) || s[n] == 0xE0 || s[n] == 0xEF) maybe = 1;
+    if (!maybe) return NULL;
+    int *in = malloc((n + 1) * sizeof(int)), *out = malloc((n + 1) * sizeof(int));
+    unsigned char *lv = malloc(n + 1);
+    int k = 0, rtl = 0;
+    const unsigned char *p = s, *end = s + n;
+    if (in && out && lv) {
+        while (p < end && *p) {
+            int cp = nuvio_utf8_next(&p);
+            if (nuvio_is_mark(cp)) continue;
+            rtl |= nuvio_is_rtl(cp);
+            in[k++] = cp;
+        }
+    }
+    if (!rtl) { free(in); free(out); free(lv); return NULL; }
+
+    /* Shapes. The first letter of a joined Lam-Alef stands for both. */
+    int m = 0;
+    for (int i = 0; i < k; ++i) {
+        int cp = in[i];
+        const ArLetter *a = nuvio_ar_letter(cp);
+        if (a) {
+            int prev = i > 0 && a->form[1] && nuvio_joins_next(in[i - 1]);
+            int next = i + 1 < k && a->form[2] && nuvio_joins_prev(in[i + 1]);
+            int shape = next ? (prev ? 3 : 2) : (prev ? 1 : 0);
+            cp = a->form[shape] ? a->form[shape] : cp;
+            if (in[i] == 0x644 && next)
+                for (size_t j = 0; j < sizeof(AR_LAM_ALEF) / sizeof(AR_LAM_ALEF[0]); ++j)
+                    if (AR_LAM_ALEF[j].alef == in[i + 1]) { cp = AR_LAM_ALEF[j].form[prev]; ++i; break; }
+        }
+        if (!nuvio_is_control(cp)) out[m++] = cp;
+    }
+
+    /* Order, a short form of the Unicode rules. 0: left to right, 1: right to left,
+     * 2: a number or foreign word inside that, 9: takes the side of its neighbours. */
+    int base = -1;
+    for (int i = 0; i < m; ++i) {
+        int c = out[i];
+        int digit = (c >= '0' && c <= '9') || (c >= 0x660 && c <= 0x669) || (c >= 0x6F0 && c <= 0x6F9);
+        int letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 0xC0 && c < 0x590 && c != 0xD7 && c != 0xF7) || (c >= 0x900 && c < 0x2000) || (c >= 0x3040 && c < 0xFB00);
+        lv[i] = nuvio_is_rtl(c) ? 1 : digit ? 2 : letter ? 0 : 9;
+        if (base < 0 && lv[i] < 2) base = lv[i];
+    }
+    for (int i = 1; i + 1 < m; ++i)
+        if (lv[i] == 9 && lv[i - 1] == 2 && lv[i + 1] == 2 && (out[i] == '.' || out[i] == ',' || out[i] == ':' || out[i] == '/' || out[i] == '-')) lv[i] = 2;
+    int strong = base;
+    for (int i = 0; i < m; ++i) {
+        if (lv[i] < 2) strong = lv[i];
+        else if (lv[i] == 2 && strong == 0) lv[i] = 0;
+    }
+    for (int i = 0; i < m;) {
+        if (lv[i] != 9) { ++i; continue; }
+        int j = i;
+        while (j < m && lv[j] == 9) ++j;
+        int before = i > 0 ? lv[i - 1] != 0 : base, after = j < m ? lv[j] != 0 : base;
+        for (int side = before == after ? before : base; i < j; ++i) lv[i] = (unsigned char)side;
+    }
+    for (int i = 0; i < m; ++i) {
+        if (base == 1 && lv[i] == 0) lv[i] = 2;
+        if (lv[i] == 1) out[i] = nuvio_mirror(out[i]);
+    }
+    for (int level = 2; level > 0; --level)
+        for (int i = 0; i < m;) {
+            if (lv[i] < level) { ++i; continue; }
+            int j = i;
+            while (j < m && lv[j] >= level) ++j;
+            for (int a = i, b = j - 1; a < b; ++a, --b) {
+                int t = out[a]; out[a] = out[b]; out[b] = t;
+                unsigned char l = lv[a]; lv[a] = lv[b]; lv[b] = l;
+            }
+            i = j;
+        }
+    free(in);
+    free(lv);
+    *count = m;
+    return out;
+}
+
+/* The letters of one line in the order they are drawn. */
+typedef struct {
+    const unsigned char *p, *end;
+    int *visual;
+    int count, at;
+} Letters;
+
+static Letters nuvio_letters(const unsigned char *s, size_t len) {
+    Letters l = { s, s + len, NULL, 0, 0 };
+    l.visual = nuvio_visual(s, len, &l.count);
+    return l;
+}
+
+/* 0 at the end of the line, which also frees what it needed. */
+static int nuvio_next_letter(Letters *l) {
+    if (l->visual) {
+        if (l->at < l->count) return l->visual[l->at++];
+        free(l->visual);
+        l->visual = NULL;
+        l->p = l->end;
+        return 0;
+    }
+    if (l->p >= l->end || !*l->p || *l->p == '\n' || *l->p == '\r') return 0;
+    int cp = nuvio_utf8_next(&l->p);
+    return l->p > l->end ? 0 : cp;
+}
+
+static float nuvio_measure_range(const unsigned char *s, size_t len, float px, int weight) {
+    if (nuvio_font_scale_w(px, weight) == 0.0f || !s || len == 0) return 0.0f;
     float x = 0.0f;
-    int prev_glyph = 0;
-    while (s < end && *s) {
-        if (*s == '\n' || *s == '\r') break;
-        int cp = nuvio_utf8_next(&s);
-        if (cp == 0) break;
+    int prev_glyph = 0, cp;
+    stbtt_fontinfo *prev_font = NULL;
+    Letters l = nuvio_letters(s, len);
+    while ((cp = nuvio_next_letter(&l)) != 0) {
         if (nuvio_no_shape(cp)) continue;
-        int glyph = stbtt_FindGlyphIndex(font, cp);
-        if (glyph == 0 && cp != ' ') glyph = stbtt_FindGlyphIndex(font, '?');
-        int adv = 0, lsb = 0;
+        int glyph, adv = 0, lsb = 0;
+        stbtt_fontinfo *font = nuvio_font_for(cp, weight, &glyph);
+        float scale = stbtt_ScaleForMappingEmToPixels(font, px);
         stbtt_GetGlyphHMetrics(font, glyph, &adv, &lsb);
-        if (prev_glyph && glyph)
+        if (prev_glyph && glyph && font == prev_font)
             x += (float)stbtt_GetGlyphKernAdvance(font, prev_glyph, glyph) * scale;
-        x += (float)adv * scale + nuvio_font_tracking(px, weight);
+        x += (float)adv * scale + (nuvio_is_rtl(cp) ? 0.0f : nuvio_font_tracking(px, weight));
         prev_glyph = glyph;
+        prev_font = font;
     }
     return x;
 }
@@ -236,17 +429,25 @@ static void nuvio_blend(uint32_t *dst, uint32_t color, uint32_t cov) {
     *dst = (out_a << 24) | (r << 16) | (g << 8) | b;
 }
 
-/* While set, glyphs go here instead of into the picture (src/gpu_ui.rs). */
-typedef void (*nuvio_glyph_sink)(int font, int cp, float pen, float baseline, float px, uint32_t color);
+/* While set, glyphs go here instead of into the picture (src/gpu_ui.rs).
+ * joined: the letter has to meet the next one, so it keeps its place between two pixels. */
+typedef void (*nuvio_glyph_sink)(int font, int glyph, int joined, float pen, float baseline, float px, uint32_t color);
 static nuvio_glyph_sink g_glyph_sink;
 
 void nuvio_font_set_sink(nuvio_glyph_sink sink) { g_glyph_sink = sink; }
 
-/* Coverage of one glyph at any size; free with nuvio_font_glyph_free. */
-unsigned char *nuvio_font_glyph(int font, int cp, float px, int *w, int *h, int *xoff, int *yoff) {
-    if (font < 0 || font > 3 || !g_font_ready) return NULL;
-    float scale = stbtt_ScaleForMappingEmToPixels(&g_fonts[font], px);
-    return stbtt_GetCodepointBitmap(&g_fonts[font], scale, scale, cp, w, h, xoff, yoff);
+/* The fonts by number: 0-3 Inter, 4-5 Arabic, 6 music signs. */
+static int nuvio_font_number(const stbtt_fontinfo *font) {
+    if (font == &g_notes) return 6;
+    return font == &g_arabic[0] ? 4 : font == &g_arabic[1] ? 5 : (int)(font - g_fonts);
+}
+
+/* Coverage of one glyph at any size, moved right by shift (0 to 1 pixel); free with nuvio_font_glyph_free. */
+unsigned char *nuvio_font_glyph(int font, int glyph, float px, float shift, int *w, int *h, int *xoff, int *yoff) {
+    if (font < 0 || font > 6 || !g_font_ready) return NULL;
+    const stbtt_fontinfo *f = font == 6 ? &g_notes : font > 3 ? &g_arabic[font - 4] : &g_fonts[font];
+    float scale = stbtt_ScaleForMappingEmToPixels(f, px);
+    return stbtt_GetGlyphBitmapSubpixel(f, scale, scale, shift, 0.0f, glyph, w, h, xoff, yoff);
 }
 
 void nuvio_font_glyph_free(unsigned char *p) { stbtt_FreeBitmap(p, NULL); }
@@ -255,31 +456,29 @@ void nuvio_font_glyph_free(unsigned char *p) { stbtt_FreeBitmap(p, NULL); }
 static float nuvio_draw_run(uint32_t *fb, int fb_w, int fb_h, float x,
                             float baseline_y, const unsigned char *s,
                             size_t len, float px, uint32_t color, int weight) {
-    int fidx = nuvio_font_index(weight);
-    float scale = nuvio_font_scale_w(px, weight);
-    if (scale == 0.0f || !fb || fb_w <= 0 || fb_h <= 0) return 0.0f;
-    stbtt_fontinfo *font = &g_fonts[fidx];
-    const unsigned char *p = s;
-    const unsigned char *end = s + len;
+    if (nuvio_font_scale_w(px, weight) == 0.0f || !fb || fb_w <= 0 || fb_h <= 0) return 0.0f;
     float pen = x;
-    int prev_glyph = 0;
-    while (p < end && *p) {
-        int cp = nuvio_utf8_next(&p);
-        if (p > end) break;
-        if (cp == 0) break;
-        if (cp == '\r' || nuvio_no_shape(cp)) continue;
-        int glyph = stbtt_FindGlyphIndex(font, cp);
-        if (glyph == 0 && cp != ' ') glyph = stbtt_FindGlyphIndex(font, '?');
-        int adv = 0, lsb = 0;
+    int prev_glyph = 0, cp;
+    stbtt_fontinfo *prev_font = NULL;
+    Letters l = nuvio_letters(s, len);
+    while ((cp = nuvio_next_letter(&l)) != 0) {
+        if (nuvio_no_shape(cp)) continue;
+        int glyph, adv = 0, lsb = 0;
+        stbtt_fontinfo *font = nuvio_font_for(cp, weight, &glyph);
+        float scale = stbtt_ScaleForMappingEmToPixels(font, px);
         stbtt_GetGlyphHMetrics(font, glyph, &adv, &lsb);
-        if (prev_glyph && glyph)
+        if (prev_glyph && glyph && font == prev_font)
             pen += (float)stbtt_GetGlyphKernAdvance(font, prev_glyph, glyph) * scale;
         int bw = 0, bh = 0, xoff = 0, yoff = 0;
+        /* Joined letters have to meet, so they are not moved to whole pixels. */
+        int joined = nuvio_is_rtl(cp) && pen >= 0.0f;
+        int at = joined ? (int)pen : (int)(pen + 0.5f);
         unsigned char *bmp = NULL;
-        if (g_glyph_sink) g_glyph_sink(fidx, cp, pen, baseline_y, px, color);
-        else bmp = stbtt_GetCodepointBitmap(font, scale, scale, cp, &bw, &bh, &xoff, &yoff);
+        if (g_glyph_sink) g_glyph_sink(nuvio_font_number(font), glyph, joined, pen, baseline_y, px, color);
+        else bmp = stbtt_GetGlyphBitmapSubpixel(font, scale, scale, joined ? pen - (float)at : 0.0f, 0.0f,
+                                                glyph, &bw, &bh, &xoff, &yoff);
         if (bmp && bw > 0 && bh > 0) {
-            int base_x = (int)(pen + 0.5f) + xoff;
+            int base_x = at + xoff;
             int base_y = (int)(baseline_y + 0.5f) + yoff;
             for (int row = 0; row < bh; ++row) {
                 int yy = base_y + row;
@@ -294,8 +493,9 @@ static float nuvio_draw_run(uint32_t *fb, int fb_w, int fb_h, float x,
             }
         }
         if (bmp) stbtt_FreeBitmap(bmp, NULL);
-        pen += (float)adv * scale + nuvio_font_tracking(px, weight);
+        pen += (float)adv * scale + (nuvio_is_rtl(cp) ? 0.0f : nuvio_font_tracking(px, weight));
         prev_glyph = glyph;
+        prev_font = font;
     }
     return pen - x;
 }

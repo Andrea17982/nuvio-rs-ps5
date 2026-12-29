@@ -5,6 +5,8 @@
 use core::ffi::{c_int, c_void};
 
 pub const BTN_OPTIONS: u32 = 0x0000_0008;
+pub const BTN_L2: u32 = 0x0000_0100;
+pub const BTN_R2: u32 = 0x0000_0200;
 pub const BTN_L1: u32 = 0x0000_0400;
 pub const BTN_R1: u32 = 0x0000_0800;
 pub const BTN_UP: u32 = 0x0000_0010;
@@ -144,6 +146,8 @@ extern "C" {
     pub fn scePadReadState(handle: c_int, data: *mut PadData) -> c_int;
     pub fn scePadClose(handle: c_int) -> c_int;
     pub fn sceSystemServiceHideSplashScreen() -> c_int;
+    /// 3: 24-hour clock, 4: time zone in minutes, 5: summer time.
+    pub fn sceSystemServiceParamGetInt(id: c_int, value: *mut c_int) -> c_int;
     pub fn sceSystemServiceLoadExec(path: *const core::ffi::c_char, argv: *const *const core::ffi::c_char) -> c_int;
     pub fn usleep(usec: u32) -> c_int;
 }

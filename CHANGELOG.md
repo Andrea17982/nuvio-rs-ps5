@@ -1,5 +1,54 @@
 # Changes
 
+## 0.14.8
+
+- Nuvio RS can update itself. The banner on Home now has "Update now": it downloads the new version, checks it, and
+  installs it when you close the app. It never starts by itself, and login and settings stay. You still install 0.14.8
+  by hand; the button works from the version after it.
+- Every update is signed. A download that is damaged, older or not from this project is refused, and the version you have
+  stays. If a file cannot be replaced, the old ones are put back.
+- Usenet: opening many other sources no longer crashes the helper or stops the video that is playing.
+- Usenet: an upload with missing pieces is reported before it starts, so the next source can be tried. Before, the picture
+  broke or the film ended early.
+- Usenet: uploads that list a piece twice play correctly.
+- Usenet: a damaged piece in an upload costs a short moment of the picture. Before, the video stopped there every
+  time.
+- Usenet: indexers on a port of their own work, and so do older RAR uploads with a comment inside.
+- Links with a user name and password, with spaces, or that lead on to another address now play. The password is only
+  sent to the server it belongs to.
+- Pressing a title in Continue Watching goes on where you stopped, with the source used last. If that is gone, the list of
+  sources opens. Hold Cross for the page of the title.
+- After the newest episode, the next one is no longer started before it is out. Continue Watching shows when it airs.
+- Titles from add-ons with their own IDs (anime, for example) keep their place in the library and in Continue Watching.
+
+Most of these were found by [Andrea17982](https://github.com/Andrea17982).
+
+## 0.14.7
+
+- Player: Circle hides the controls, also while paused. Press it again to leave the video.
+- What you watch and save on the PS5 now goes to your Nuvio account, so your other Nuvio apps show it too. This was off
+  before. Settings, Account, "Sync changes to your account" turns it off.
+- When a source does not start, up to two more from the list are tried. Settings can turn it off.
+- New setting "Start the last source": Play goes on with the source you used last. Off at first.
+- Arabic, Persian and Urdu text: subtitles, titles and add-ons, with joined letters from right to left.
+- Keyboards work like the one of the console: Triangle is space, Square deletes (hold it for more), L2 is shift and R2
+  starts. The keys show these buttons.
+- Music notes in subtitles are drawn, not shown as boxes.
+- Player: shows when the video ends, and no longer shows technical text. That is in the log.
+- Closing the app no longer switches a TV that runs at 120 Hz to 60 Hz first.
+- Refreshing the add-ons without internet no longer removes their catalogs and sources.
+- An add-on address with certain letters no longer freezes the app, and a password inside a link stays out of the log.
+
+By [Andrea17982](https://github.com/Andrea17982), who also found the two bugs above:
+
+- Servers that go silent no longer block playback for good.
+- Jumping or changing the sound while paused works.
+- Pictures are loaded again after a network problem.
+- DVDRips are no longer tagged Dolby Vision, and direct links show their quality and size.
+- Embedded subtitles show all lines at once, without drawings.
+- One damaged title no longer empties the whole source list.
+- Broken or hostile servers can no longer crash the helpers with false sizes.
+
 ## 0.14.6
 
 - Soft menu sounds for moving, selecting and going back. Settings, Appearance: Off, Soft or Normal. Never during a video.

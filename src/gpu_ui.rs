@@ -15,7 +15,7 @@ use core::ffi::c_int;
 use crate::gfx::{HEIGHT, WIDTH};
 use crate::image::Texture;
 
-type GlyphSink = extern "C" fn(c_int, c_int, f32, f32, f32, u32);
+type GlyphSink = extern "C" fn(c_int, c_int, c_int, f32, f32, f32, u32);
 
 extern "C" {
     /// Width of the screen in pixels, 0 when the GPU path cannot be used.
@@ -31,7 +31,7 @@ extern "C" {
     fn nuvio_ui_skip();
 
     fn nuvio_font_set_sink(sink: Option<GlyphSink>);
-    fn nuvio_font_glyph(font: c_int, cp: c_int, px: f32, w: *mut c_int, h: *mut c_int, xoff: *mut c_int, yoff: *mut c_int) -> *mut u8;
+    fn nuvio_font_glyph(font: c_int, glyph: c_int, px: f32, shift: f32, w: *mut c_int, h: *mut c_int, xoff: *mut c_int, yoff: *mut c_int) -> *mut u8;
     fn nuvio_font_glyph_free(p: *mut u8);
 }
 
@@ -436,15 +436,22 @@ fn put_glyph(g: &Glyph, x: i32, y: i32, color: u32) {
     push(Quad { filled: r.pages[g.page].filled, ..q });
 }
 
-extern "C" fn glyph_sink(font: c_int, cp: c_int, pen: f32, baseline: f32, px: f32, color: u32) {
+extern "C" fn glyph_sink(font: c_int, glyph: c_int, joined: c_int, pen: f32, baseline: f32, px: f32, color: u32) {
     let s = rec().scale;
-    let key = (font as u64) << 48 | (cp as u64) << 24 | (px * s * 8.0 + 0.5) as u64;
+    // Joined letters are kept in eight places between two pixels, all others in one.
+    let (x, eighths) = if joined != 0 {
+        let at = (pen * s * 8.0 + 0.5) as i32;
+        (at >> 3, at & 7)
+    } else {
+        ((pen * s + 0.5) as i32, 0)
+    };
+    let key = (eighths as u64) << 52 | (font as u64) << 48 | (glyph as u64) << 24 | (px * s * 8.0 + 0.5) as u64;
     let g = match find(key) {
         Some(g) => g,
         None => {
             let (mut w, mut h, mut xoff, mut yoff) = (0, 0, 0, 0);
             let made = unsafe {
-                let p = nuvio_font_glyph(font, cp, px * s, &mut w, &mut h, &mut xoff, &mut yoff);
+                let p = nuvio_font_glyph(font, glyph, px * s, eighths as f32 / 8.0, &mut w, &mut h, &mut xoff, &mut yoff);
                 if p.is_null() || w <= 0 || h <= 0 {
                     if !p.is_null() {
                         nuvio_font_glyph_free(p);
@@ -463,7 +470,7 @@ extern "C" fn glyph_sink(font: c_int, cp: c_int, pen: f32, baseline: f32, px: f3
         }
     };
     if g.w > 0 {
-        put_glyph(&g, (pen * s + 0.5) as i32 + g.xoff, (baseline * s + 0.5) as i32 + g.yoff, color);
+        put_glyph(&g, x + g.xoff, (baseline * s + 0.5) as i32 + g.yoff, color);
     }
 }
 

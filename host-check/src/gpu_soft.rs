@@ -204,6 +204,23 @@ pub fn test_pictures(mut state: AppState) {
     assert!(changed.len() > 500 && changed.iter().all(|i| (i % SW).abs_diff(SW / 2) <= 130 && (i / SW).abs_diff(SH / 2) <= 130));
     assert!(gpu_ui::again(&mut || {}) && soft().screen == before);
 
+    // Letters from the other fonts: joined Arabic, and music signs.
+    for (text, size) in [("Hello world", 60.0), ("\u{645}\u{631}\u{62D}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}", 60.0), ("\u{266A} la \u{266B}", 60.0), ("\u{633}\u{644}\u{627}\u{645} 2026", 27.0)] {
+        let mut cpu = vec![0xFF0D_0D0Fu32; WIDTH * HEIGHT];
+        crate::font::draw_text_px(&mut cpu, 100, 100, text, size, 0xFFFF_FFFF);
+        assert!(gpu_ui::draw(&mut || crate::font::draw_text_px(&mut fb, 100, 100, text, size, 0xFFFF_FFFF)));
+        let (mut ink, mut off) = (0.0f32, 0.0f32);
+        for i in 0..WIDTH * HEIGHT {
+            let (x, y) = (i % WIDTH, i / WIDTH);
+            let four: f32 = (0..S * S).map(|k| soft().screen[(y * S + k / S) * SW + x * S + k % S][0]).sum();
+            let want = ((cpu[i] >> 16) & 255) as f32 / 255.0;
+            ink += (want - 0.05).max(0.0);
+            let d = (four / (S * S) as f32 - want).abs();
+            off += if d > 0.01 { d } else { 0.0 };
+        }
+        assert!(ink > 100.0 && off < ink * 0.25, "{}: {} of {} differs", text, off, ink);
+    }
+
     // More text sizes than four pages hold: pages start over, and what is drawn stays right.
     let pages = soft().pages.clone();
     let mut skipped = 0;
