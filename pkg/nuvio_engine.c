@@ -565,8 +565,10 @@ static IoBlk *blk_load(HttpCtx *h, int64_t idx) {
             int rc = attempt < HTTP_IO_RETRIES ? http_reconnect_at(h, idx * BLK_SIZE) : http_open_at(h, idx * BLK_SIZE);
             h->pos = keep;
             if (rc != 0) {
-                /* 4xx is a clear no, everything else may pass. */
-                if (now_us() < give_up && !(rc <= -400 && rc > -500)) {
+                http_close(h); /* it may have stopped halfway, at the wrong place */
+                /* 4xx is a clear no, except "too slow" and "too many requests". */
+                int no = rc <= -400 && rc > -500 && rc != -408 && rc != -429;
+                if (now_us() < give_up && !no) {
                     if (attempt < HTTP_IO_RETRIES) attempt = HTTP_IO_RETRIES - 1;
                     continue;
                 }
